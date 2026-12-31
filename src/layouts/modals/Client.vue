@@ -275,6 +275,23 @@
                     class="mt-2"
                     :text="exitOfflineText"
                   />
+                  <v-alert
+                    v-else-if="exitHealthNotice"
+                    :type="exitHealthNotice.type"
+                    variant="tonal"
+                    density="compact"
+                    class="mt-2"
+                  >
+                    <div class="d-flex align-center ga-3">
+                      <v-progress-circular
+                        v-if="exitHealthNotice.spinning"
+                        indeterminate
+                        size="16"
+                        width="2"
+                      />
+                      <span>{{ exitHealthNotice.text }}</span>
+                    </div>
+                  </v-alert>
                 </v-col>
               </v-row>
               <v-row>
@@ -461,7 +478,14 @@ import DatePick from '@/components/DateTime.vue'
 import { HumanReadable } from '@/plugins/utils'
 import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
-import { buildExitNodeItems, parseClientExit, type ExitNodeItem, type ExitPoolNode } from '@/plugins/exitSelection'
+import { buildExitNodeItems, clientExitNodeValue, parseClientExit, type ExitNodeItem, type ExitPoolNode } from '@/plugins/exitSelection'
+import {
+  healthDisplay,
+  mergeClientExitHealth,
+  setExitNotice,
+  type NodeHealth,
+  type NodeHealthRaw,
+} from '@/plugins/exitHealth'
 import { locale } from '@/locales'
 import { push } from 'notivue'
 import type { PropType } from 'vue'
@@ -473,6 +497,11 @@ import type { PropType } from 'vue'
 interface ClientExitsReply {
   exits: Record<string, string>
   offline: Record<string, boolean>
+  // Per-client exit health / offline reason, when the backend reports
+  // them; absent on older backends (pool node health is the fallback).
+  health?: Record<string, NodeHealthRaw>
+  error?: Record<string, string> | string
+  errors?: Record<string, string>
 }
 // The slice of api/getVpnGatePool the exit dropdown needs: the selected
 // countries the node options are filtered by, and the pool nodes
@@ -534,6 +563,12 @@ export default {
       // api/getVpnGatePool when the dialog opens. Empty until (or unless)
       // that load lands; the built-in options never depend on it.
       exitNodeItems: [] as ExitNodeItem[],
+      // Health by exit value ('vpngate:<hostname>|<ip>') from the pool,
+      // and this client's own reported health, for the status alert and
+      // the after-save notice. Empty until the loads land.
+      exitNodeHealth: {} as Record<string, NodeHealthRaw | undefined>,
+      exitHealthRaw: undefined as NodeHealthRaw | undefined,
+      exitHealthError: '',
       // Id of a just-created client, once the save lands. If setting the
       // exit then fails and the dialog stays open, a retry must edit that
       // client instead of creating a second one.
@@ -616,6 +651,37 @@ export default {
     exitOffline(): boolean {
       return this.exitOfflineValue !== '' && this.exitOfflineValue === this.exitValue
     },
+    // Health of the exit currently chosen in the dropdown, when it is a
+    // VPN Gate exit. The per-client report only describes the stored
+    // mapping, so it applies only while the dropdown still shows it;
+    // a freshly picked node is judged by its pool health.
+    exitHealth(): NodeHealth | null {
+      const kind = parseClientExit(this.exitValue).kind
+      if (kind !== 'vpngate-node' && kind !== 'vpngate-group') return null
+      const stored = this.exitOfflineValue === this.exitValue || !this.exitDirty
+      return mergeClientExitHealth(
+        stored ? this.exitHealthRaw : undefined,
+        this.exitOffline,
+        this.exitHealthError,
+        kind === 'vpngate-node' ? this.exitNodeHealth[this.exitValue] : undefined,
+      )
+    },
+    exitHealthNotice(): { type: 'info' | 'success' | 'error' | 'warning', text: string, spinning: boolean } | null {
+      const health = this.exitHealth
+      if (!health) return null
+      const display = healthDisplay(health)
+      const label = this.$t(display.labelKey)
+      const detail = health.state === 'ready' && health.exitIp
+        ? `${label} · ${health.exitIp}`
+        : health.error
+          ? `${label}: ${health.error}`
+          : label
+      return {
+        type: health.state === 'ready' ? 'success' : health.state === 'failed' ? 'error' : 'warning',
+        text: detail,
+        spinning: display.spinning,
+      }
+    },
     exitOfflineText(): string {
       const parsed = parseClientExit(this.exitValue)
       const node = parsed.kind === 'vpngate-node' ? `${parsed.hostname} ${parsed.ip}` : this.exitValue
@@ -640,6 +706,9 @@ export default {
       this.exitLoadPending = loadExit
       this.exitOfflineValue = ''
       this.exitNodeItems = []
+      this.exitNodeHealth = {}
+      this.exitHealthRaw = undefined
+      this.exitHealthError = ''
       this.savedId = 0
       if (id > 0) {
         this.loading = true
@@ -681,6 +750,9 @@ export default {
       // backfill; the offline flag still describes the stored mapping.
       if (!this.exitDirty) this.exitValue = msg.obj.exits?.[name] ?? ''
       this.exitOfflineValue = msg.obj.offline?.[name] === true ? (msg.obj.exits?.[name] ?? '') : ''
+      this.exitHealthRaw = msg.obj.health?.[name]
+      this.exitHealthError = (typeof msg.obj.error === 'object' ? msg.obj.error?.[name] : undefined)
+        ?? msg.obj.errors?.[name] ?? ''
     },
     // Offer each pool node in the selected countries as a specific exit,
     // by 'vpngate:<hostname>|<ip>', labelled with its country and IP. The
@@ -694,9 +766,13 @@ export default {
         return
       }
       const nodes = msg.obj.nodes?.length ? msg.obj.nodes : (msg.obj.selected ?? [])
+      this.exitNodeHealth = Object.fromEntries(
+        nodes.filter(n => n.hostname && n.ip).map(n => [clientExitNodeValue(n), n.health]),
+      )
       this.exitNodeItems = buildExitNodeItems(nodes, msg.obj.config?.countries ?? [], this.exitValue, {
         current: this.$t('freeNode.currentExit'),
         notInPool: this.$t('freeNode.exitNodeNotInPool'),
+        health: (node) => this.$t(healthDisplay(node.health).labelKey),
       })
     },
     closeModal() {
@@ -757,6 +833,33 @@ export default {
           this.exitDirty = false
           this.exitLoadFailed = false
           this.exitOfflineValue = exitMsg.obj?.offline?.[savedName] === true ? this.exitValue : ''
+          this.exitHealthRaw = exitMsg.obj?.health?.[savedName] ?? this.exitHealthRaw
+          // Binding a client to a node that is not ready yet is not a
+          // working exit: say it is still connecting (or failed) instead
+          // of letting the save read as fully usable.
+          const kind = parseClientExit(this.exitValue).kind
+          if (kind === 'vpngate-node' || kind === 'vpngate-group') {
+            const health = mergeClientExitHealth(
+              exitMsg.obj?.health?.[savedName],
+              exitMsg.obj?.offline?.[savedName],
+              (typeof exitMsg.obj?.error === 'object' ? exitMsg.obj.error?.[savedName] : undefined)
+                ?? exitMsg.obj?.errors?.[savedName],
+              kind === 'vpngate-node' ? this.exitNodeHealth[this.exitValue] : undefined,
+            )
+            const notice = setExitNotice(health)
+            if (notice === 'connecting') {
+              push.warning({
+                title: this.$t('freeNode.selectionConnecting'),
+                duration: 8000,
+              })
+            } else if (notice === 'failed') {
+              push.error({
+                title: this.$t('freeNode.selectionFailed'),
+                duration: 8000,
+                message: health.error || undefined,
+              })
+            }
+          }
         }
         this.closeModal()
       }

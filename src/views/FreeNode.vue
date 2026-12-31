@@ -217,6 +217,23 @@
         </div>
       </v-alert>
 
+      <v-alert
+        v-if="testingNodes"
+        type="info"
+        variant="tonal"
+        density="compact"
+        class="mt-3"
+      >
+        <div class="d-flex align-center ga-3">
+          <v-progress-circular
+            indeterminate
+            size="18"
+            width="2"
+          />
+          <span>{{ $t('freeNode.testWaiting') }}</span>
+        </div>
+      </v-alert>
+
       <v-divider class="my-4" />
       <div class="text-subtitle-1 font-weight-medium mb-2">
         {{ $t('freeNode.endpointSelection') }}
@@ -453,6 +470,24 @@
           <span class="text-medium-emphasis">{{ $t('freeNode.currentExit') }}:</span>
           {{ pool.selection.country }} {{ pool.selection.ip }}
         </span>
+        <v-chip
+          v-if="currentExitNode"
+          size="small"
+          variant="flat"
+          :color="healthDisplay(currentExitNode.health).color"
+        >
+          <v-progress-circular
+            v-if="healthDisplay(currentExitNode.health).spinning"
+            indeterminate
+            size="12"
+            width="2"
+            class="mr-1"
+          />
+          {{ $t(healthDisplay(currentExitNode.health).labelKey) }}
+          <template v-if="normalizeHealth(currentExitNode.health).exitIp">
+            · {{ normalizeHealth(currentExitNode.health).exitIp }}
+          </template>
+        </v-chip>
       </div>
       <div class="text-caption text-medium-emphasis mt-1 mb-3">
         {{ selectionModeUi === 'manual' ? $t('freeNode.selectionManualHint') : $t('freeNode.selectionAutoHint') }}
@@ -618,6 +653,22 @@
       </div>
 
       <v-alert
+        v-if="testingPool"
+        type="info"
+        variant="tonal"
+        density="compact"
+        class="mt-3"
+      >
+        <div class="d-flex align-center ga-3">
+          <v-progress-circular
+            indeterminate
+            size="18"
+            width="2"
+          />
+          <span>{{ $t('freeNode.testWaiting') }}</span>
+        </div>
+      </v-alert>
+      <v-alert
         v-if="poolTest"
         :type="poolTest.ok ? 'success' : 'error'"
         variant="tonal"
@@ -626,10 +677,10 @@
       >
         <template v-if="poolTest.ok">
           <span v-if="poolTest.exit_ip">{{ $t('freeNode.exitIp') }}: {{ poolTest.exit_ip }}</span>
-          <span v-if="poolTest.delay_ms != null"> · {{ $t('freeNode.delay') }}: {{ poolTest.delay_ms }} ms</span>
+          <span v-if="(poolTest.latency_ms ?? poolTest.delay_ms) != null"> · {{ $t('freeNode.delay') }}: {{ poolTest.latency_ms ?? poolTest.delay_ms }} ms</span>
         </template>
         <template v-else>
-          {{ $t('freeNode.testFailed') }}<span v-if="poolTest.error">: {{ poolTest.error }}</span>
+          {{ $t(testCategoryDisplay(poolTest).labelKey) }}<span v-if="poolTest.error">: {{ poolTest.error }}</span>
         </template>
         <div
           v-if="poolTest.tested_at"
@@ -685,6 +736,7 @@
           <tr>
             <th>{{ $t('freeNode.colCountry') }}</th>
             <th>{{ $t('freeNode.colIp') }}</th>
+            <th>{{ $t('freeNode.colStatus') }}</th>
             <th>{{ $t('freeNode.colPing') }}</th>
             <th>{{ $t('freeNode.colSpeed') }}</th>
             <th>{{ $t('freeNode.colClass') }}</th>
@@ -698,7 +750,7 @@
           <tr
             v-for="node in poolRows"
             :key="(node.id ?? node.hostname) + '|' + node.ip"
-            :class="{ 'current-row': isCurrentExit(node) }"
+            :class="{ 'current-row': isCurrentExit(node), 'bound-row': isBoundExit(node) }"
           >
             <td>{{ node.country_long }} ({{ node.country_short }})</td>
             <td>
@@ -711,6 +763,15 @@
                 class="ml-1"
               >
                 {{ $t('freeNode.currentExit') }}
+              </v-chip>
+              <v-chip
+                v-if="isBoundExit(node)"
+                size="small"
+                variant="flat"
+                color="secondary"
+                class="ml-1"
+              >
+                {{ $t('freeNode.boundExit') }}
               </v-chip>
               <v-chip
                 v-if="keptOutsideRows.includes(node)"
@@ -726,6 +787,60 @@
                 class="text-caption text-medium-emphasis"
               >
                 {{ node.hostname }}
+              </div>
+            </td>
+            <td>
+              <v-tooltip
+                v-if="normalizeHealth(node.health).error"
+                location="top"
+                :text="normalizeHealth(node.health).error"
+              >
+                <template #activator="{ props }">
+                  <v-chip
+                    v-bind="props"
+                    size="small"
+                    :variant="isUsedExit(node) ? 'flat' : 'tonal'"
+                    :color="healthDisplay(node.health).color"
+                  >
+                    <v-progress-circular
+                      v-if="healthDisplay(node.health).spinning"
+                      indeterminate
+                      size="12"
+                      width="2"
+                      class="mr-1"
+                    />
+                    {{ $t(healthDisplay(node.health).labelKey) }}
+                  </v-chip>
+                </template>
+              </v-tooltip>
+              <v-chip
+                v-else
+                size="small"
+                :variant="isUsedExit(node) ? 'flat' : 'tonal'"
+                :color="healthDisplay(node.health).color"
+              >
+                <v-progress-circular
+                  v-if="healthDisplay(node.health).spinning"
+                  indeterminate
+                  size="12"
+                  width="2"
+                  class="mr-1"
+                />
+                {{ $t(healthDisplay(node.health).labelKey) }}
+              </v-chip>
+              <div
+                v-if="normalizeHealth(node.health).state === 'ready' && (normalizeHealth(node.health).exitIp || normalizeHealth(node.health).latencyMs != null)"
+                class="text-caption text-medium-emphasis"
+              >
+                {{ normalizeHealth(node.health).exitIp }}<template v-if="normalizeHealth(node.health).latencyMs != null">
+                  · {{ normalizeHealth(node.health).latencyMs }} ms
+                </template>
+              </div>
+              <div
+                v-if="normalizeHealth(node.health).lastCheck != null"
+                class="text-caption text-medium-emphasis"
+              >
+                {{ $t('freeNode.healthLastCheck') }}: {{ formatTime(normalizeHealth(node.health).lastCheck as string | number) }}
               </div>
             </td>
             <td>{{ node.ping }} ms</td>
@@ -749,18 +864,24 @@
             <td>{{ node.tag || '-' }}</td>
             <td>
               <template v-if="nodeTests[node.tag]?.ok">
-                {{ nodeTests[node.tag].exit_ip }} · {{ nodeTests[node.tag].delay_ms }} ms
+                <span class="text-success">{{ $t(testCategoryDisplay(nodeTests[node.tag]).labelKey) }}</span>
+                {{ nodeTests[node.tag].exit_ip }} · {{ nodeTests[node.tag].latency_ms ?? nodeTests[node.tag].delay_ms }} ms
               </template>
               <v-tooltip
                 v-else-if="nodeTests[node.tag]"
                 location="top"
-                :text="nodeTests[node.tag].error || $t('freeNode.testFailed')"
+                :text="nodeTests[node.tag].error || $t(testCategoryDisplay(nodeTests[node.tag]).labelKey)"
               >
                 <template #activator="{ props }">
-                  <span v-bind="props" class="text-error">{{ $t('freeNode.testFailed') }}</span>
+                  <span
+                    v-bind="props"
+                    :class="testCategoryDisplay(nodeTests[node.tag]).color === 'warning' ? 'text-warning' : 'text-error'"
+                  >{{ $t(testCategoryDisplay(nodeTests[node.tag]).labelKey) }}</span>
                 </template>
               </v-tooltip>
-              <template v-else>-</template>
+              <template v-else>
+                -
+              </template>
             </td>
             <td>
               <v-btn
@@ -789,9 +910,17 @@
 
 <script lang="ts" setup>
 import { i18n } from '@/locales'
-import { Ref, computed, inject, onMounted, ref, watch } from 'vue'
+import { Ref, computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import HttpUtils from '@/plugins/httputil'
-import { filterPoolNodes } from '@/plugins/exitSelection'
+import { clientExitNodeValue, filterPoolNodes, parseClientExit } from '@/plugins/exitSelection'
+import {
+  anyConnecting,
+  healthDisplay,
+  normalizeHealth,
+  setExitNotice,
+  testCategoryDisplay,
+  type NodeHealthRaw,
+} from '@/plugins/exitHealth'
 import { push } from 'notivue'
 
 type FreeNodeMode = '' | 'wg' | 'awg' | 'masque-h3' | 'masque-h2'
@@ -802,7 +931,11 @@ type NodeClass = 'residential' | 'datacenter' | 'unknown'
 // unix seconds or as a date string, depending on the endpoint.
 interface TestResult {
   ok: boolean
+  // Why a test failed, when the backend classifies it: 'ok' | 'timeout' |
+  // 'auth_failed' | 'unreachable' | 'error'. Absent on older backends.
+  category?: string
   exit_ip?: string
+  latency_ms?: number
   delay_ms?: number
   error?: string
   tested_at?: string | number
@@ -874,6 +1007,9 @@ interface VpnGateSelection {
   ip?: string
   country?: string
   online: boolean
+  // Health of the node serving as exit, when the backend reports it here
+  // rather than only on the pool row.
+  health?: NodeHealthRaw
 }
 
 interface VpnGateNode {
@@ -892,6 +1028,9 @@ interface VpnGateNode {
   class: NodeClass
   class_reason: string
   tag: string
+  // Whether this node's tunnel actually carries traffic yet. Absent on
+  // older backends: shown as unknown, never as usable.
+  health?: NodeHealthRaw
 }
 
 // What api/getVpnGatePool answers, and what refreshVpnGate /
@@ -942,7 +1081,7 @@ const saving = ref(false)
 const refreshing = ref(false)
 const testingPool = ref(false)
 const testingNodes = ref(false)
-const nodeTests = ref<Record<string, { ok: boolean, exit_ip?: string, delay_ms?: number, error?: string }>>({})
+const nodeTests = ref<Record<string, { ok: boolean, category?: string, exit_ip?: string, latency_ms?: number, delay_ms?: number, error?: string }>>({})
 const selectingExit = ref(false)
 const selectingNodeId = ref('')
 // The toggle's position. It can sit on 'manual' before any node is pinned
@@ -960,6 +1099,17 @@ const isCurrentExit = (node: VpnGateNode): boolean => {
     && node.id != null
     && String(selection.node_id) === String(node.id)
 }
+// Pool nodes pinned as some client's exit ('vpngate:<hostname>|<ip>' in
+// api/getClientExits). Their health matters as much as the current exit's,
+// so their rows are marked and their status chip is not toned down.
+const boundExitValues = ref<Set<string>>(new Set())
+const isBoundExit = (node: VpnGateNode): boolean => boundExitValues.value.has(clientExitNodeValue(node))
+const isUsedExit = (node: VpnGateNode): boolean => isCurrentExit(node) || isBoundExit(node)
+const currentExitNode = computed((): VpnGateNode | null =>
+  allPoolRows.value.find(isCurrentExit)
+  ?? (pool.value?.selection?.health
+    ? ({ health: pool.value.selection.health } as VpnGateNode)
+    : null))
 // Manual picking is from the whole pool, not just the materialised few.
 const allPoolRows = computed((): VpnGateNode[] => pool.value?.nodes?.length ? pool.value.nodes : (pool.value?.selected ?? []))
 // The table follows the country selection in the form (live, before saving):
@@ -1005,7 +1155,24 @@ const countryOptions = computed((): { title: string, value: string }[] => {
 
 onMounted(() => {
   loadAll()
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  stopHealthPolling()
+})
+
+// Which pool nodes clients are pinned to. Best-effort: a failure only
+// loses the "bound to a client" marks, never the page.
+const loadBoundExits = async () => {
+  const msg = await HttpUtils.get<{ exits?: Record<string, string> }>('api/getClientExits')
+  if (msg.success && msg.obj) {
+    boundExitValues.value = new Set(
+      Object.values(msg.obj.exits ?? {}).filter(v => parseClientExit(v).kind === 'vpngate-node'),
+    )
+  }
+}
 
 const toastSuccess = (key: string) => {
   push.success({
@@ -1041,6 +1208,7 @@ const loadAll = async () => {
   pageLoading.value = true
   loading.value = true
   loadError.value = ''
+  loadBoundExits()
   const [freeMsg, poolMsg] = await Promise.all([
     HttpUtils.get<FreeNodeStatus>('api/getFreeNode'),
     HttpUtils.get<VpnGatePool>('api/getVpnGatePool'),
@@ -1068,6 +1236,40 @@ const reloadPool = async () => {
   const msg = await HttpUtils.get<VpnGatePool>('api/getVpnGatePool')
   if (msg.success && msg.obj) applyPool(msg.obj, false)
 }
+
+// While a used node is still connecting, re-read the pool every few
+// seconds so "connecting" turns into "ready"/"failed" on its own. Only
+// while the page is visible and something is actually connecting; one
+// timer at a time, cleared on unmount.
+const HEALTH_POLL_MS = 5000
+let healthPollTimer: ReturnType<typeof setTimeout> | null = null
+let healthPollInFlight = false
+const hasConnecting = computed((): boolean =>
+  anyConnecting(allPoolRows.value)
+  || normalizeHealth(pool.value?.selection?.health).state === 'connecting')
+const stopHealthPolling = () => {
+  if (healthPollTimer != null) {
+    clearTimeout(healthPollTimer)
+    healthPollTimer = null
+  }
+}
+const scheduleHealthPolling = () => {
+  stopHealthPolling()
+  if (!hasConnecting.value || document.visibilityState !== 'visible') return
+  healthPollTimer = setTimeout(async () => {
+    healthPollTimer = null
+    if (healthPollInFlight) {
+      scheduleHealthPolling()
+      return
+    }
+    healthPollInFlight = true
+    await reloadPool()
+    healthPollInFlight = false
+    scheduleHealthPolling()
+  }, HEALTH_POLL_MS)
+}
+const onVisibilityChange = () => scheduleHealthPolling()
+watch(hasConnecting, scheduleHealthPolling)
 
 const onModeChange = async (value: unknown) => {
   if (typeof value !== 'string' || value === '') return
@@ -1103,10 +1305,10 @@ const register = async () => {
   }
 }
 
-const runTest = async (url: string, busy: Ref<boolean>, result: Ref<TestResult | null>) => {
+const runTest = async (url: string, busy: Ref<boolean>, result: Ref<TestResult | null>, timeout?: number) => {
   actionError.value = ''
   busy.value = true
-  const msg = await HttpUtils.post<TestResult>(url, {})
+  const msg = await HttpUtils.post<TestResult>(url, {}, timeout ? { timeout } : {})
   busy.value = false
   if (msg.success && msg.obj) {
     result.value = msg.obj
@@ -1117,7 +1319,10 @@ const runTest = async (url: string, busy: Ref<boolean>, result: Ref<TestResult |
 }
 
 const testFree = () => runTest('api/testFreeNode', testingFree, freeTest)
-const testPool = () => runTest('api/testVpnGate', testingPool, poolTest)
+// The backend waits for the tunnel to become ready (up to ~45s) before
+// answering, so the request gets a longer timeout than the default and
+// the UI shows a waiting state instead of an instant failure.
+const testPool = () => runTest('api/testVpnGate', testingPool, poolTest, 90000)
 
 // Per-node real dial: the table ping is the official list's value, so each
 // selected node is dialled through its own endpoint tag to see which ones
@@ -1125,10 +1330,11 @@ const testPool = () => runTest('api/testVpnGate', testingPool, poolTest)
 const testNodes = async () => {
   actionError.value = ''
   testingNodes.value = true
-  const msg = await HttpUtils.post<Array<{ tag: string, ok: boolean, exit_ip?: string, delay_ms?: number, error?: string }>>('api/testVpnGateNodes', {})
+  const msg = await HttpUtils.post<Array<{ tag: string, ok: boolean, category?: string, exit_ip?: string, latency_ms?: number, delay_ms?: number, error?: string }>>('api/testVpnGateNodes', {}, { timeout: 90000 })
   testingNodes.value = false
   if (msg.success && msg.obj) {
     nodeTests.value = Object.fromEntries(msg.obj.map((r) => [r.tag, r]))
+    reloadPool()
   } else {
     actionError.value = msg.msg
   }
@@ -1194,7 +1400,26 @@ const setSelection = async (mode: 'auto' | 'manual', nodeId?: string | number) =
     } else {
       await reloadPool()
     }
-    toastSuccess('freeNode.selectionSuccess')
+    // Setting the exit is not the same as it being usable: a node that
+    // is still connecting (or already failed) must not read as success.
+    const health = currentExitNode.value?.health ?? pool.value?.selection?.health
+    const notice = mode === 'manual' || health ? setExitNotice(health) : 'ready'
+    if (notice === 'ready') {
+      toastSuccess('freeNode.selectionSuccess')
+    } else if (notice === 'failed') {
+      const reason = normalizeHealth(health).error
+      push.error({
+        title: i18n.global.t('freeNode.selectionFailed'),
+        duration: 8000,
+        message: reason || undefined,
+      })
+    } else {
+      push.warning({
+        title: i18n.global.t('freeNode.selectionConnecting'),
+        duration: 8000,
+      })
+    }
+    scheduleHealthPolling()
   } else {
     selectionModeUi.value = pool.value?.selection?.mode ?? 'auto'
     actionError.value = msg.msg
@@ -1300,5 +1525,11 @@ const classLabelKey = (nodeClass: NodeClass): string => {
    Theme-relative so it stays readable in dark mode. */
 .current-row {
   background: rgba(var(--v-theme-primary), 0.12);
+}
+.bound-row {
+  background: rgba(var(--v-theme-secondary), 0.10);
+}
+.current-row.bound-row {
+  background: rgba(var(--v-theme-primary), 0.16);
 }
 </style>

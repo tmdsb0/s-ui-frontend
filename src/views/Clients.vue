@@ -276,6 +276,49 @@
             >
               {{ $t('freeNode.exitOffline') }}
             </v-chip>
+            <v-tooltip
+              v-else-if="clientExitHealth(item.name)?.error"
+              location="top"
+              :text="clientExitHealth(item.name)?.error"
+            >
+              <template #activator="{ props }">
+                <v-chip
+                  v-bind="props"
+                  size="small"
+                  variant="flat"
+                  :color="healthDisplay(clientExitHealth(item.name)).color"
+                  class="ml-1"
+                >
+                  <v-progress-circular
+                    v-if="healthDisplay(clientExitHealth(item.name)).spinning"
+                    indeterminate
+                    size="12"
+                    width="2"
+                    class="mr-1"
+                  />
+                  {{ $t(healthDisplay(clientExitHealth(item.name)).labelKey) }}
+                </v-chip>
+              </template>
+            </v-tooltip>
+            <v-chip
+              v-else-if="clientExitHealth(item.name)"
+              size="small"
+              variant="flat"
+              :color="healthDisplay(clientExitHealth(item.name)).color"
+              class="ml-1"
+            >
+              <v-progress-circular
+                v-if="healthDisplay(clientExitHealth(item.name)).spinning"
+                indeterminate
+                size="12"
+                width="2"
+                class="mr-1"
+              />
+              {{ $t(healthDisplay(clientExitHealth(item.name)).labelKey) }}
+              <template v-if="clientExitHealth(item.name)?.exitIp">
+                · {{ clientExitHealth(item.name)?.exitIp }}
+              </template>
+            </v-chip>
           </div>
         </template>
         <template #item.volume="{ item }">
@@ -450,9 +493,15 @@ import Stats from '@/layouts/modals/Stats.vue'
 import Sessions from '@/layouts/modals/Sessions.vue'
 import { Client } from '@/types/clients'
 import { Inbound } from '@/types/inbounds'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { HumanReadable } from '@/plugins/utils'
 import { clientExitNodeValue, parseClientExit, type ExitPoolNode } from '@/plugins/exitSelection'
+import {
+  healthDisplay,
+  mergeClientExitHealth,
+  type NodeHealth,
+  type NodeHealthRaw,
+} from '@/plugins/exitHealth'
 import { i18n, locale } from '@/locales'
 import { useDisplay } from 'vuetify'
 import HttpUtils from '@/plugins/httputil'
@@ -536,6 +585,12 @@ const headers = [
 interface ClientExitsReply {
   exits: Record<string, string>
   offline: Record<string, boolean>
+  // Per-client exit health, and the reason for an offline exit, when the
+  // backend reports them. Absent on older backends: the pool node's own
+  // health is used instead, and failing that the state shows unknown.
+  health?: Record<string, NodeHealthRaw>
+  error?: Record<string, string> | string
+  errors?: Record<string, string>
 }
 interface VpnGatePoolReply {
   nodes?: ExitPoolNode[]
@@ -543,8 +598,11 @@ interface VpnGatePoolReply {
 }
 const clientExits = ref<Record<string, string>>({})
 const clientExitOffline = ref<Record<string, boolean>>({})
+const clientExitHealthRaw = ref<Record<string, NodeHealthRaw>>({})
+const clientExitErrors = ref<Record<string, string>>({})
 const clientExitsLoaded = ref(false)
 const exitNodeCountries = ref<Record<string, string>>({})
+const exitNodeHealth = ref<Record<string, NodeHealthRaw | undefined>>({})
 
 const loadClientExits = async () => {
   const [exitsMsg, poolMsg] = await Promise.all([
@@ -554,6 +612,11 @@ const loadClientExits = async () => {
   if (exitsMsg.success && exitsMsg.obj) {
     clientExits.value = exitsMsg.obj.exits ?? {}
     clientExitOffline.value = exitsMsg.obj.offline ?? {}
+    clientExitHealthRaw.value = exitsMsg.obj.health ?? {}
+    clientExitErrors.value = {
+      ...(typeof exitsMsg.obj.error === 'object' ? exitsMsg.obj.error : {}),
+      ...(exitsMsg.obj.errors ?? {}),
+    }
     clientExitsLoaded.value = true
   }
   if (poolMsg.success && poolMsg.obj) {
@@ -562,6 +625,11 @@ const loadClientExits = async () => {
       nodes
         .filter(n => n.hostname && n.ip)
         .map(n => [clientExitNodeValue(n), n.country_long || n.country_short || '']),
+    )
+    exitNodeHealth.value = Object.fromEntries(
+      nodes
+        .filter(n => n.hostname && n.ip)
+        .map(n => [clientExitNodeValue(n), n.health]),
     )
   }
 }
@@ -591,6 +659,58 @@ const clientExitLabel = (name: string): string => {
       return value
   }
 }
+
+// Health of a client's VPN Gate exit, or null for exits that have no
+// tunnel to wait for (default/direct/WARP) and before the mapping loads.
+// A pinned node with nothing reported shows unknown, not usable.
+const clientExitHealth = (name: string): NodeHealth | null => {
+  if (!clientExitsLoaded.value) return null
+  const value = clientExitValue(name)
+  const kind = parseClientExit(value).kind
+  if (kind !== 'vpngate-node' && kind !== 'vpngate-group') return null
+  return mergeClientExitHealth(
+    clientExitHealthRaw.value[name],
+    clientExitOffline.value[name],
+    clientExitErrors.value[name],
+    kind === 'vpngate-node' ? exitNodeHealth.value[value] : undefined,
+  )
+}
+
+// While any client's exit is still connecting, re-read the mapping and
+// pool health every few seconds (visible page only, one timer at a time)
+// so the column settles into ready/failed without a manual reload.
+const anyExitConnecting = computed((): boolean =>
+  Object.keys(clientExits.value).some(name => clientExitHealth(name)?.state === 'connecting'))
+let exitPollTimer: ReturnType<typeof setTimeout> | null = null
+let exitPollInFlight = false
+const stopExitPolling = () => {
+  if (exitPollTimer != null) {
+    clearTimeout(exitPollTimer)
+    exitPollTimer = null
+  }
+}
+const scheduleExitPolling = () => {
+  stopExitPolling()
+  if (!anyExitConnecting.value || document.visibilityState !== 'visible') return
+  exitPollTimer = setTimeout(async () => {
+    exitPollTimer = null
+    if (exitPollInFlight) {
+      scheduleExitPolling()
+      return
+    }
+    exitPollInFlight = true
+    await loadClientExits()
+    exitPollInFlight = false
+    scheduleExitPolling()
+  }, 5000)
+}
+const onExitVisibilityChange = () => scheduleExitPolling()
+watch(anyExitConnecting, scheduleExitPolling)
+onMounted(() => document.addEventListener('visibilitychange', onExitVisibilityChange))
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onExitVisibilityChange)
+  stopExitPolling()
+})
 
 const itemPerPage = ref(localStorage.getItem('items-per-page') || '10')
 

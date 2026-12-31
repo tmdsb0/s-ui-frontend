@@ -8,14 +8,19 @@
 // stores: pool tags are regenerated on refresh, hostname+ip identifies the
 // volunteer server itself.
 
+import type { NodeHealthRaw } from './exitHealth'
+
 // The slice of a pool node the pickers need. country_short is the code the
-// country selection is stored in ('JP', 'KR', ...).
+// country selection is stored in ('JP', 'KR', ...). health says whether
+// the node's tunnel actually carries traffic yet; absent on older
+// backends, which the UI shows as unknown rather than usable.
 export interface ExitPoolNode {
   hostname?: string
   ip?: string
   country_long?: string
   country_short?: string
   selected?: boolean
+  health?: NodeHealthRaw
 }
 
 export type ClientExitKind = 'default' | 'direct' | 'warp' | 'vpngate-group' | 'vpngate-node' | 'unknown'
@@ -105,7 +110,9 @@ export function buildExitNodeItems(
   nodes: ExitPoolNode[],
   countries: string[] | undefined | null,
   currentValue: string,
-  labels: { current: string, notInPool: string },
+  // health, when given, names a node's state ('connecting', 'ready', ...)
+  // so the dropdown never presents a still-connecting node as usable.
+  labels: { current: string, notInPool: string, health?: (node: ExitPoolNode) => string },
 ): ExitNodeItem[] {
   const current = parseClientExit(currentValue)
   const isCurrent = (node: ExitPoolNode): boolean =>
@@ -122,6 +129,8 @@ export function buildExitNodeItems(
     const country = node.country_long || node.country_short || ''
     let title = [country, node.ip].filter(Boolean).join(' ')
     title = title ? `${title} (${node.hostname})` : node.hostname
+    const health = labels.health?.(node)
+    if (health) title += ` · ${health}`
     if (isCurrent(node)) title += ` · ${labels.current}`
     items.push({ title, value })
   }
