@@ -297,6 +297,18 @@ interface InboundExitsReply {
   exits: InboundExitEntry[]
   options: string[]
 }
+// The slice of api/getVpnGatePool the exit dropdown needs: the materialised
+// pool nodes, each addressable by its tag. selected marks the node currently
+// serving as the VPN Gate exit.
+interface VpnGatePoolReply {
+  selected?: {
+    tag?: string
+    ip?: string
+    country_long?: string
+    country_short?: string
+    selected?: boolean
+  }[]
+}
 export default {
   components: {
     DocLink, JsonEdit,
@@ -322,6 +334,10 @@ export default {
       // 'default' placeholder and silently clear a mapping we never saw.
       exitDirty: false,
       exitLoadFailed: false,
+      // Specific VPN Gate pool nodes offered as exits, loaded from
+      // api/getVpnGatePool when the dialog opens. Empty until (or unless)
+      // that load lands; the four built-in options never depend on it.
+      exitNodeItems: [] as { title: string, value: string }[],
       // Id of a just-created inbound, once the save lands. If setting the
       // exit then fails and the dialog stays open, a retry must edit that
       // inbound instead of creating a second one.
@@ -389,12 +405,20 @@ export default {
       return Data().clients?? []
     },
     exitItems(): { title: string, value: string }[] {
-      return [
+      const items = [
         { title: this.$t('freeNode.exitDefault'), value: 'default' },
         { title: this.$t('freeNode.exitDirect'), value: 'direct' },
         { title: this.$t('freeNode.exitWarp'), value: 'warp-free' },
         { title: this.$t('freeNode.exitVpnGate'), value: 'exit-vpngate' },
+        ...this.exitNodeItems,
       ]
+      // A stored exit outside the known options (e.g. a pool node that has
+      // since rotated out) stays visible and selectable as itself, so
+      // saving never silently clears a mapping we could not list.
+      if (this.exitTag && !items.some(i => i.value === this.exitTag)) {
+        items.push({ title: this.exitTag, value: this.exitTag })
+      }
+      return items
     },
     hasUser() {
       if (this.$props.id > 0) return false
@@ -446,7 +470,32 @@ export default {
       const entry = msg.obj.exits?.find(e => e.inbound_tag === tag)
       this.exitTag = entry?.exit_tag ? entry.exit_tag : 'default'
     },
-    updateData(id: number) {
+    // Offer each materialised VPN Gate pool node as a specific exit, by
+    // tag, labelled with its country and IP. Best-effort: a failed load
+    // leaves the built-in options untouched and never blocks the dialog.
+    async loadExitNodes() {
+      this.exitNodeItems = []
+      const msg = await HttpUtils.get<VpnGatePoolReply>('api/getVpnGatePool')
+      if (!msg.success || !msg.obj) {
+        this.exitNodeItems = []
+        return
+      }
+      const builtIn = ['default', 'direct', 'warp-free', 'exit-vpngate']
+      const seen = new Set<string>()
+      const items: { title: string, value: string }[] = []
+      for (const node of msg.obj.selected ?? []) {
+        if (!node.tag || builtIn.includes(node.tag) || seen.has(node.tag)) continue
+        seen.add(node.tag)
+        const country = node.country_long || node.country_short || ''
+        let title = [country, node.ip].filter(Boolean).join(' ')
+        title = title ? `${title} (${node.tag})` : node.tag
+        if (node.selected) title += ` · ${this.$t('freeNode.currentExit')}`
+        items.push({ title, value: node.tag })
+      }
+      this.exitNodeItems = items
+    },
+    updateData(id: number, loadNodes = true) {
+      if (loadNodes) this.loadExitNodes()
       this.exitTag = 'default'
       this.exitDirty = false
       this.exitLoadFailed = false
@@ -502,7 +551,7 @@ export default {
       this.inbound.addrs?.push(<Addr>{ server: location.hostname, server_port: this.inbound.listen_port })
     },
     closeModal() {
-      this.updateData(0) // reset
+      this.updateData(0, false) // reset
       this.$emit('close')
     },
     async saveChanges() {

@@ -216,6 +216,204 @@
           {{ $t('freeNode.lastTest') }}: {{ formatTime(freeTest.tested_at) }}
         </div>
       </v-alert>
+
+      <v-divider class="my-4" />
+      <div class="text-subtitle-1 font-weight-medium mb-2">
+        {{ $t('freeNode.endpointSelection') }}
+      </div>
+      <template v-if="status.endpoint">
+        <div class="d-flex flex-wrap align-center ga-2">
+          <v-chip
+            size="small"
+            variant="flat"
+            :color="status.endpoint.mode === 'manual' ? 'primary' : 'grey'"
+          >
+            {{ status.endpoint.mode === 'manual' ? $t('freeNode.endpointModeManual') : $t('freeNode.endpointModeAuto') }}
+          </v-chip>
+          <span
+            v-if="status.endpoint.address"
+            class="text-body-2"
+          >
+            <span class="text-medium-emphasis">{{ $t('freeNode.endpoint') }}:</span>
+            {{ status.endpoint.address }}
+          </span>
+        </div>
+        <v-alert
+          v-if="!status.endpoint.supported"
+          type="warning"
+          variant="tonal"
+          density="compact"
+          class="mt-3"
+          :text="status.endpoint.note || $t('freeNode.endpointUnsupported')"
+        />
+        <template v-else>
+          <v-alert
+            v-if="status.endpoint.note"
+            type="info"
+            variant="tonal"
+            density="compact"
+            class="mt-3"
+            :text="status.endpoint.note"
+          />
+          <div class="text-caption text-medium-emphasis mt-3">
+            {{ $t('freeNode.scanHint') }}
+          </div>
+          <v-row
+            align="center"
+            class="mt-1"
+          >
+            <v-col cols="auto">
+              <v-btn
+                color="primary"
+                variant="outlined"
+                append-icon="mdi-radar"
+                :loading="scanning"
+                :disabled="endpointBusy"
+                @click="scanEndpoints"
+              >
+                {{ $t('freeNode.scanEndpoints') }}
+              </v-btn>
+            </v-col>
+            <v-col cols="auto">
+              <v-btn
+                variant="outlined"
+                :loading="settingEndpoint"
+                :disabled="endpointBusy || status.endpoint.mode === 'auto'"
+                @click="setWarpEndpoint('auto')"
+              >
+                {{ $t('freeNode.restoreAutoEndpoint') }}
+              </v-btn>
+            </v-col>
+          </v-row>
+          <v-alert
+            v-if="scanError"
+            type="error"
+            variant="tonal"
+            density="compact"
+            closable
+            class="mt-3"
+            @click:close="scanError = ''"
+          >
+            {{ $t('freeNode.scanFailed') }}: {{ scanError }}
+          </v-alert>
+          <v-alert
+            v-if="scanNote"
+            type="info"
+            variant="tonal"
+            density="compact"
+            class="mt-3"
+            :text="scanNote"
+          />
+          <v-table
+            v-if="scanCandidates"
+            density="compact"
+            class="mt-2"
+          >
+            <thead>
+              <tr>
+                <th>{{ $t('freeNode.colEndpoint') }}</th>
+                <th>{{ $t('freeNode.colLatency') }}</th>
+                <th>{{ $t('freeNode.colExitIp') }}</th>
+                <th>{{ $t('freeNode.colCurrent') }}</th>
+                <th>{{ $t('freeNode.colError') }}</th>
+                <th>{{ $t('freeNode.colAction') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="cand in scanCandidates"
+                :key="cand.address"
+                :class="{ 'current-row': cand.current }"
+              >
+                <td>{{ cand.address }}</td>
+                <td>{{ cand.latency_ms != null ? cand.latency_ms + ' ms' : '-' }}</td>
+                <td>{{ cand.exit_ip || '-' }}</td>
+                <td>
+                  <v-chip
+                    v-if="cand.current"
+                    size="small"
+                    variant="flat"
+                    color="primary"
+                  >
+                    {{ $t('freeNode.colCurrent') }}
+                  </v-chip>
+                  <template v-else>
+                    -
+                  </template>
+                </td>
+                <td>
+                  <span
+                    v-if="cand.error"
+                    class="text-error"
+                  >{{ cand.error }}</span>
+                  <template v-else>
+                    -
+                  </template>
+                </td>
+                <td>
+                  <v-btn
+                    size="small"
+                    variant="tonal"
+                    color="primary"
+                    :loading="settingEndpoint"
+                    :disabled="endpointBusy || !!cand.error"
+                    @click="setWarpEndpoint(cand.address)"
+                  >
+                    {{ $t('freeNode.pinEndpoint') }}
+                  </v-btn>
+                </td>
+              </tr>
+              <tr v-if="scanCandidates.length === 0">
+                <td
+                  colspan="6"
+                  class="text-medium-emphasis"
+                >
+                  {{ $t('noData') }}
+                </td>
+              </tr>
+            </tbody>
+          </v-table>
+          <v-row
+            align="start"
+            class="mt-2"
+          >
+            <v-col
+              cols="12"
+              sm="6"
+              md="4"
+            >
+              <v-text-field
+                v-model="customEndpoint"
+                hide-details
+                :label="$t('freeNode.customEndpoint')"
+                :placeholder="'162.159.192.1:2408'"
+                :disabled="endpointBusy"
+                @keyup.enter="applyCustomEndpoint"
+              />
+              <div class="text-caption text-medium-emphasis mt-1">
+                {{ $t('freeNode.customEndpointHint') }}
+              </div>
+            </v-col>
+            <v-col cols="auto">
+              <v-btn
+                color="primary"
+                :loading="settingEndpoint"
+                :disabled="endpointBusy || !customEndpoint.trim()"
+                @click="applyCustomEndpoint"
+              >
+                {{ $t('freeNode.applyEndpoint') }}
+              </v-btn>
+            </v-col>
+          </v-row>
+        </template>
+      </template>
+      <v-alert
+        v-else
+        type="warning"
+        variant="tonal"
+        density="compact"
+        :text="$t('freeNode.endpointUnsupported')"
+      />
     </v-card-text>
   </v-card>
 
@@ -229,6 +427,44 @@
       <p class="mb-3">
         {{ $t('freeNode.vpngateDesc') }}
       </p>
+      <div class="text-subtitle-2 mb-1">
+        {{ $t('freeNode.selectionMode') }}
+      </div>
+      <div class="d-flex flex-wrap align-center ga-3">
+        <v-btn-toggle
+          v-model="selectionModeUi"
+          mandatory
+          density="compact"
+          color="primary"
+          :disabled="poolBusy"
+          @update:model-value="onSelectionModeChange"
+        >
+          <v-btn value="auto">
+            {{ $t('freeNode.selectionAuto') }}
+          </v-btn>
+          <v-btn value="manual">
+            {{ $t('freeNode.selectionManual') }}
+          </v-btn>
+        </v-btn-toggle>
+        <span
+          v-if="pool.selection && (pool.selection.country || pool.selection.ip)"
+          class="text-body-2"
+        >
+          <span class="text-medium-emphasis">{{ $t('freeNode.currentExit') }}:</span>
+          {{ pool.selection.country }} {{ pool.selection.ip }}
+        </span>
+      </div>
+      <div class="text-caption text-medium-emphasis mt-1 mb-3">
+        {{ selectionModeUi === 'manual' ? $t('freeNode.selectionManualHint') : $t('freeNode.selectionAutoHint') }}
+      </div>
+      <v-alert
+        v-if="pool.selection?.mode === 'manual' && pool.selection.online === false"
+        type="error"
+        variant="flat"
+        density="compact"
+        class="mb-4"
+        :text="$t('freeNode.selectionOffline', { country: pool.selection.country || '', ip: pool.selection.ip || '' })"
+      />
       <v-alert
         v-if="!pool.warp_free_present"
         type="warning"
@@ -407,7 +643,7 @@
         {{ $t('freeNode.classNote') }}
       </div>
       <v-table
-        v-if="pool.selected.length > 0"
+        v-if="poolRows.length > 0"
         density="compact"
       >
         <thead>
@@ -420,16 +656,27 @@
             <th>{{ $t('freeNode.colOperator') }}</th>
             <th>{{ $t('freeNode.colTag') }}</th>
             <th>{{ $t('freeNode.colRealTest') }}</th>
+            <th>{{ $t('freeNode.colAction') }}</th>
           </tr>
         </thead>
         <tbody>
           <tr
-            v-for="node in pool.selected"
-            :key="node.hostname + '|' + node.ip"
+            v-for="node in poolRows"
+            :key="(node.id ?? node.hostname) + '|' + node.ip"
+            :class="{ 'current-row': isCurrentExit(node) }"
           >
             <td>{{ node.country_long }} ({{ node.country_short }})</td>
             <td>
               {{ node.ip }}
+              <v-chip
+                v-if="isCurrentExit(node)"
+                size="small"
+                variant="flat"
+                color="primary"
+                class="ml-1"
+              >
+                {{ $t('freeNode.currentExit') }}
+              </v-chip>
               <div
                 v-if="node.hostname"
                 class="text-caption text-medium-emphasis"
@@ -470,6 +717,18 @@
                 </template>
               </v-tooltip>
               <template v-else>-</template>
+            </td>
+            <td>
+              <v-btn
+                size="small"
+                variant="tonal"
+                color="primary"
+                :loading="selectingNodeId !== '' && String(node.id ?? '') === selectingNodeId"
+                :disabled="poolBusy || node.id == null || (isCurrentExit(node) && pool.selection?.mode === 'manual')"
+                @click="setSelection('manual', node.id)"
+              >
+                {{ $t('freeNode.setAsExit') }}
+              </v-btn>
             </td>
           </tr>
         </tbody>
@@ -515,6 +774,31 @@ interface FreeNodeProfile {
 
 // What api/getFreeNode answers, and what registerWarp / setFreeNodeMode
 // answer with after changing it.
+// WARP endpoint pinning, as getFreeNode reports it in `endpoint`.
+// supported=false means this mode cannot pin an endpoint; note says why.
+interface WarpEndpoint {
+  mode: 'auto' | 'manual'
+  address?: string
+  supported: boolean
+  note?: string
+}
+
+interface WarpEndpointCandidate {
+  address: string
+  latency_ms?: number | null
+  exit_ip?: string
+  error?: string
+  current: boolean
+}
+
+// What api/scanWarpEndpoints answers. Scanning dials every candidate, so it
+// can take tens of seconds.
+interface WarpEndpointScan {
+  candidates: WarpEndpointCandidate[]
+  mode: string
+  note?: string
+}
+
 interface FreeNodeStatus {
   tag: string
   mode: FreeNodeMode
@@ -523,6 +807,7 @@ interface FreeNodeStatus {
   warp_registered: boolean
   masque_registered: boolean
   profile?: FreeNodeProfile
+  endpoint?: WarpEndpoint
   last_test?: TestResult
 }
 
@@ -535,7 +820,21 @@ interface VpnGateConfig {
 
 // One selected VPN Gate server. speed is in bits per second, ping in ms;
 // class is the backend's heuristic guess, class_reason says why.
+// How the VPN Gate exit node is chosen, as getVpnGatePool reports it in
+// `selection`. Manual pins one node: online=false means that node has left
+// the pool, and traffic stops instead of failing over.
+interface VpnGateSelection {
+  mode: 'auto' | 'manual'
+  node_id?: string | number
+  ip?: string
+  country?: string
+  online: boolean
+}
+
 interface VpnGateNode {
+  id?: string | number
+  // True on the node currently serving as the exit.
+  selected?: boolean
   hostname: string
   ip: string
   country_long: string
@@ -557,6 +856,8 @@ interface VpnGatePool {
   config: VpnGateConfig
   total: number
   countries: Record<string, number>
+  // Full pool for manual picking; older backends only send selected.
+  nodes?: VpnGateNode[]
   selected: VpnGateNode[]
   last_refresh: number
   last_error?: string
@@ -564,6 +865,7 @@ interface VpnGatePool {
   exit_tag: string
   materialized: boolean
   note?: string
+  selection?: VpnGateSelection
   class_note: string
   last_test?: TestResult
 }
@@ -579,7 +881,14 @@ const freeTest = ref<TestResult | null>(null)
 const switching = ref(false)
 const registering = ref(false)
 const testingFree = ref(false)
-const freeBusy = computed((): boolean => switching.value || registering.value || testingFree.value)
+const scanning = ref(false)
+const settingEndpoint = ref(false)
+const customEndpoint = ref('')
+const scanCandidates = ref<WarpEndpointCandidate[] | null>(null)
+const scanNote = ref('')
+const scanError = ref('')
+const endpointBusy = computed((): boolean => scanning.value || settingEndpoint.value || switching.value || registering.value)
+const freeBusy = computed((): boolean => switching.value || registering.value || testingFree.value || settingEndpoint.value)
 
 const pool = ref<VpnGatePool | null>(null)
 const poolTest = ref<TestResult | null>(null)
@@ -589,7 +898,15 @@ const refreshing = ref(false)
 const testingPool = ref(false)
 const testingNodes = ref(false)
 const nodeTests = ref<Record<string, { ok: boolean, exit_ip?: string, delay_ms?: number, error?: string }>>({})
-const poolBusy = computed((): boolean => saving.value || refreshing.value || testingPool.value || testingNodes.value)
+const selectingExit = ref(false)
+const selectingNodeId = ref('')
+// The toggle's position. It can sit on 'manual' before any node is pinned
+// (the operator still has to pick a row), so it is kept apart from
+// pool.selection.mode and re-synced whenever the pool is re-read.
+const selectionModeUi = ref<'auto' | 'manual'>('auto')
+const poolBusy = computed((): boolean => saving.value || refreshing.value || testingPool.value || testingNodes.value || selectingExit.value)
+// Manual picking is from the whole pool, not just the materialised few.
+const poolRows = computed((): VpnGateNode[] => pool.value?.nodes?.length ? pool.value.nodes : (pool.value?.selected ?? []))
 
 const profileAddress = computed((): string => {
   const profile = status.value?.profile
@@ -632,6 +949,7 @@ const applyStatus = (data: FreeNodeStatus) => {
 // manual pool refresh never throws away edits the user has not saved yet.
 const applyPool = (data: VpnGatePool, syncForm: boolean) => {
   pool.value = data
+  selectionModeUi.value = data.selection?.mode ?? 'auto'
   if (data.last_test) poolTest.value = data.last_test
   if (syncForm) {
     form.value = {
@@ -782,6 +1100,109 @@ const refreshPool = async () => {
   }
 }
 
+// The row serving as exit right now: the backend marks it selected, and in
+// manual mode it is also the pinned node_id.
+const isCurrentExit = (node: VpnGateNode): boolean => {
+  if (node.selected) return true
+  const selection = pool.value?.selection
+  return selection?.mode === 'manual'
+    && selection.node_id != null
+    && node.id != null
+    && String(selection.node_id) === String(node.id)
+}
+
+// Pin one pool node as the exit, or hand selection back to automatic. The
+// reply is the refreshed pool when the backend sends one; otherwise the
+// pool is re-read so selection/selected always come from the backend.
+const setSelection = async (mode: 'auto' | 'manual', nodeId?: string | number) => {
+  actionError.value = ''
+  selectingExit.value = true
+  selectingNodeId.value = mode === 'manual' && nodeId != null ? String(nodeId) : ''
+  const data: Record<string, string | number> = { mode }
+  if (mode === 'manual' && nodeId != null) data.node_id = nodeId
+  const msg = await HttpUtils.post<VpnGatePool>('api/setVpnGateSelection', data)
+  selectingExit.value = false
+  selectingNodeId.value = ''
+  if (msg.success) {
+    if (msg.obj && Array.isArray(msg.obj.selected) && msg.obj.config) {
+      applyPool(msg.obj, false)
+    } else {
+      await reloadPool()
+    }
+    toastSuccess('freeNode.selectionSuccess')
+  } else {
+    selectionModeUi.value = pool.value?.selection?.mode ?? 'auto'
+    actionError.value = msg.msg
+  }
+}
+
+// Flipping to manual alone pins nothing — a row still has to be picked — so
+// only flipping back to automatic talks to the backend.
+const onSelectionModeChange = (value: unknown) => {
+  if (value === 'auto' && pool.value?.selection?.mode === 'manual') {
+    setSelection('auto')
+  }
+}
+
+const reloadStatus = async () => {
+  const msg = await HttpUtils.get<FreeNodeStatus>('api/getFreeNode')
+  if (msg.success && msg.obj) applyStatus(msg.obj)
+}
+
+// Scanning dials every candidate endpoint and can take tens of seconds;
+// give it a generous timeout instead of the browser default.
+const scanEndpoints = async () => {
+  scanError.value = ''
+  scanNote.value = ''
+  scanning.value = true
+  const msg = await HttpUtils.post<WarpEndpointScan>('api/scanWarpEndpoints', {}, { timeout: 180000 })
+  scanning.value = false
+  if (msg.success && msg.obj) {
+    scanCandidates.value = msg.obj.candidates ?? []
+    scanNote.value = msg.obj.note ?? ''
+  } else {
+    scanError.value = msg.msg || i18n.global.t('freeNode.scanFailed')
+  }
+}
+
+// Pin an endpoint address, or 'auto' to hand endpoint choice back. The
+// reply may be the whole free-node status, just the endpoint object, or
+// nothing — re-read the status in the last case.
+const setWarpEndpoint = async (address: string) => {
+  actionError.value = ''
+  settingEndpoint.value = true
+  const msg = await HttpUtils.post<FreeNodeStatus | WarpEndpoint>('api/setWarpEndpoint', { address })
+  settingEndpoint.value = false
+  if (msg.success) {
+    const obj = msg.obj as unknown as (FreeNodeStatus & WarpEndpoint) | null
+    if (obj && 'core_running' in obj) {
+      applyStatus(obj)
+    } else if (obj && 'supported' in obj && status.value) {
+      status.value = { ...status.value, endpoint: obj }
+    } else {
+      await reloadStatus()
+    }
+    if (address !== 'auto' && scanCandidates.value) {
+      scanCandidates.value = scanCandidates.value.map(c => ({ ...c, current: c.address === address }))
+    }
+    toastSuccess('freeNode.endpointSuccess')
+    reloadPool()
+  } else {
+    actionError.value = msg.msg
+  }
+}
+
+const applyCustomEndpoint = () => {
+  const address = customEndpoint.value.trim()
+  const match = /^(?:\[[0-9a-fA-F:]+\]|[^\s:]+):(\d{1,5})$/.exec(address)
+  const port = match ? Number(match[1]) : 0
+  if (!match || port < 1 || port > 65535) {
+    actionError.value = i18n.global.t('freeNode.invalidEndpoint')
+    return
+  }
+  setWarpEndpoint(address)
+}
+
 const formatTime = (value: string | number): string => {
   const locale = i18n.global.locale.value.replace('zh', 'zh-')
   const date = typeof value === 'number'
@@ -808,3 +1229,11 @@ const classLabelKey = (nodeClass: NodeClass): string => {
   }
 }
 </script>
+
+<style scoped>
+/* Highlight for the row currently serving as exit / current endpoint.
+   Theme-relative so it stays readable in dark mode. */
+.current-row {
+  background: rgba(var(--v-theme-primary), 0.12);
+}
+</style>
