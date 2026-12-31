@@ -91,7 +91,23 @@
       >
         <v-card-subtitle style="margin-top: -15px;">
           <v-row>
-            <v-col>{{ item.type }}</v-col>
+            <v-col>
+              {{ item.type }}
+              <v-chip
+                v-if="isManagedTag(item.tag)"
+                class="ms-1"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+              >
+                {{ $t('freeNode.managed') }}
+                <v-tooltip
+                  activator="parent"
+                  location="top"
+                  :text="$t('freeNode.managedHint')"
+                />
+              </v-chip>
+            </v-col>
           </v-row>
         </v-card-subtitle>
         <v-card-text>
@@ -203,6 +219,7 @@
         <v-divider />
         <v-card-actions style="padding: 0;">
           <v-btn
+            v-if="!isManagedTag(item.tag)"
             :aria-label="$t('actions.edit')"
             icon="mdi-file-edit"
             @click="showModal(item.id)"
@@ -215,6 +232,7 @@
             />
           </v-btn>
           <v-btn
+            v-if="!isManagedTag(item.tag)"
             :aria-label="$t('actions.del')"
             icon="mdi-file-remove"
             style="margin-inline-start:0;"
@@ -258,7 +276,7 @@
             </v-card>
           </v-overlay>
           <v-icon
-            v-if="item.type == 'wireguard' && item.peers?.length>0"
+            v-if="item.type == 'wireguard' && item.peers?.length>0 && !isManagedTag(item.tag)"
             :aria-label="$t('a11y.qrCode')"
             class="me-2"
             @click="showQrCode(item.id)"
@@ -266,7 +284,7 @@
             mdi-qrcode
           </v-icon>
           <v-icon
-            v-if="item.type == 'openvpn-server' && item.mode != 'static_key' && item.users?.length>0"
+            v-if="item.type == 'openvpn-server' && item.mode != 'static_key' && item.users?.length>0 && !isManagedTag(item.tag)"
             :aria-label="$t('a11y.qrCode')"
             class="me-2"
             @click="showOvpnQrCode(item.id)"
@@ -295,6 +313,7 @@
 <script lang="ts" setup>
 import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
+import { isManagedTag } from '@/plugins/managedTag'
 import EndpointVue from '@/layouts/modals/Endpoint.vue'
 import Stats from '@/layouts/modals/Stats.vue'
 import Sessions from '@/layouts/modals/Sessions.vue'

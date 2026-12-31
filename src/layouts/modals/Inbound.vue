@@ -54,6 +54,19 @@
                 hide-details
               />
             </v-col>
+            <v-col
+              cols="12"
+              sm="6"
+              md="4"
+            >
+              <v-select
+                v-model="exitTag"
+                hide-details
+                :label="$t('freeNode.exitLabel')"
+                :items="exitItems"
+                @update:model-value="exitDirty = true"
+              />
+            </v-col>
           </v-row>
           <v-tabs
             v-if="HasInData.includes(inbound.type)"
@@ -268,6 +281,22 @@ import Transport from '@/components/Transport.vue'
 import AddrVue from '@/components/Addr.vue'
 import OutJsonVue from '@/components/OutJson.vue'
 import Data from '@/store/modules/data'
+import HttpUtils from '@/plugins/httputil'
+import { push } from 'notivue'
+
+// api/getInboundExits and api/setInboundExit answer with the same shape.
+// 'default' is not a real outbound: it clears the mapping, so the inbound
+// follows the global routing again.
+interface InboundExitEntry {
+  inbound_tag: string
+  exit_tag: string
+  exit_exists: boolean
+  updated_at?: unknown
+}
+interface InboundExitsReply {
+  exits: InboundExitEntry[]
+  options: string[]
+}
 export default {
   components: {
     DocLink, JsonEdit,
@@ -285,6 +314,18 @@ export default {
   data() {
     return {
       inbound: createInbound("direct",{ id:0, "tag": "" }),
+      // The exit chosen in the form, kept outside the inbound object: it is
+      // stored by api/setInboundExit, not in the inbound config.
+      exitTag: 'default',
+      // Set when the operator actually touched the dropdown. If loading the
+      // current mapping failed and they did not, saving must not send the
+      // 'default' placeholder and silently clear a mapping we never saw.
+      exitDirty: false,
+      exitLoadFailed: false,
+      // Id of a just-created inbound, once the save lands. If setting the
+      // exit then fails and the dialog stays open, a retry must edit that
+      // inbound instead of creating a second one.
+      savedId: 0,
       title: "add",
       // Goes up when the JSON editor replaces the object: the forms read some of
       // it only when they are created.
@@ -347,6 +388,14 @@ export default {
     clients() {
       return Data().clients?? []
     },
+    exitItems(): { title: string, value: string }[] {
+      return [
+        { title: this.$t('freeNode.exitDefault'), value: 'default' },
+        { title: this.$t('freeNode.exitDirect'), value: 'direct' },
+        { title: this.$t('freeNode.exitWarp'), value: 'warp-free' },
+        { title: this.$t('freeNode.exitVpnGate'), value: 'exit-vpngate' },
+      ]
+    },
     hasUser() {
       if (this.$props.id > 0) return false
       if (!this.inboundWithUsers.includes(this.inbound.type)) return false
@@ -371,6 +420,7 @@ export default {
       if (this.HasInData.includes(this.inbound.type) && this.inbound.out_json == null) {
         this.inbound.out_json = {}
       }
+      await this.loadExit(this.inbound.tag)
       this.loading = false
     },
     applyJson(data: Record<string, unknown>) {
@@ -381,7 +431,26 @@ export default {
       }
       this.formKey++
     },
+    // Backfill the exit dropdown from the stored mapping; no mapping (or an
+    // empty exit) means the inbound follows the global routing: 'default'.
+    // An exit_tag outside the known options is kept as-is rather than
+    // defaulted, so saving does not silently clear it; the backend then
+    // either accepts it or says why not.
+    async loadExit(tag: string) {
+      const msg = await HttpUtils.get<InboundExitsReply>('api/getInboundExits')
+      if (!msg.success || !msg.obj) {
+        // HttpUtils has already shown the backend error.
+        this.exitLoadFailed = true
+        return
+      }
+      const entry = msg.obj.exits?.find(e => e.inbound_tag === tag)
+      this.exitTag = entry?.exit_tag ? entry.exit_tag : 'default'
+    },
     updateData(id: number) {
+      this.exitTag = 'default'
+      this.exitDirty = false
+      this.exitLoadFailed = false
+      this.savedId = 0
       if (id > 0) {
         this.loadData(id)
         this.title = "edit"
@@ -459,8 +528,45 @@ export default {
             clientIds = this.initUsers.values as number[]
         }
       }
-      const success = await Data().save("inbounds", this.$props.id == 0 ? "new" : "edit", this.inbound, clientIds)
-      if (success) this.closeModal()
+      const isNew = this.$props.id == 0 && this.savedId == 0
+      const success = await Data().save("inbounds", isNew ? "new" : "edit", this.inbound, clientIds)
+      if (success) {
+        // The tag as saved: the exit mapping is keyed by it, so a rename in
+        // this same edit applies the exit to the new tag.
+        const savedTag = this.inbound.tag
+        if (this.savedId == 0) {
+          const saved = Data().inbounds.find(i => i.tag === savedTag)
+          if (saved?.id) {
+            this.savedId = saved.id
+            this.inbound.id = saved.id
+          }
+        }
+        if (!(this.exitLoadFailed && !this.exitDirty)) {
+          const exitMsg = await HttpUtils.post<InboundExitsReply>('api/setInboundExit', { inbound: savedTag, exit: this.exitTag })
+          if (!exitMsg.success) {
+            // The inbound itself saved (and was reported as such); only the
+            // exit did not. HttpUtils shows the backend error when there is
+            // one; say it ourselves when the reply carried no message, so
+            // this never reads as a full success.
+            if (!exitMsg.msg) {
+              push.error({
+                title: this.$t('failed'),
+                message: this.$t('freeNode.exitLabel'),
+              })
+            }
+            this.loading = false
+            // Stay open so the exit can be fixed and retried, unless this
+            // was a creation whose id we could not learn: saving again
+            // would try to create it twice, so close and let the operator
+            // reopen it from the list.
+            if (this.$props.id == 0 && this.savedId == 0) this.closeModal()
+            return
+          }
+          this.exitDirty = false
+          this.exitLoadFailed = false
+        }
+        this.closeModal()
+      }
       this.loading = false
     },
   }

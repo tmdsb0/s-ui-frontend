@@ -78,7 +78,23 @@
       >
         <v-card-subtitle style="margin-top: -15px;">
           <v-row>
-            <v-col>{{ item.type }}</v-col>
+            <v-col>
+              {{ item.type }}
+              <v-chip
+                v-if="isManagedTag(item.tag)"
+                class="ms-1"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+              >
+                {{ $t('freeNode.managed') }}
+                <v-tooltip
+                  activator="parent"
+                  location="top"
+                  :text="$t('freeNode.managedHint')"
+                />
+              </v-chip>
+            </v-col>
           </v-row>
         </v-card-subtitle>
         <v-card-text>
@@ -181,6 +197,7 @@
         <v-divider />
         <v-card-actions style="padding: 0;">
           <v-btn
+            v-if="!isManagedTag(item.tag)"
             :aria-label="$t('actions.edit')"
             icon="mdi-file-edit"
             @click="showModal(item.id)"
@@ -193,6 +210,7 @@
             />
           </v-btn>
           <v-btn
+            v-if="!isManagedTag(item.tag)"
             :aria-label="$t('actions.del')"
             icon="mdi-file-remove"
             style="margin-inline-start:0;"
@@ -257,6 +275,7 @@
 <script lang="ts" setup>
 import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
+import { isManagedTag } from '@/plugins/managedTag'
 import OutboundVue from '@/layouts/modals/Outbound.vue'
 import OutboundBulk from '@/layouts/modals/OutboundBulk.vue'
 import Stats from '@/layouts/modals/Stats.vue'

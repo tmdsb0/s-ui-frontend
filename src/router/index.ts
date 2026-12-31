@@ -46,6 +46,11 @@ const routes = [
         component: () => import('@/views/Endpoints.vue'),
       },
       {
+        path: '/freenode',
+        name: 'pages.freeNode',
+        component: () => import('@/views/FreeNode.vue'),
+      },
+      {
         path: '/rules',
         name: 'pages.rules',
         component: () => import('@/views/Rules.vue'),

@@ -1,0 +1,766 @@
+<template>
+  <v-progress-linear
+    v-if="pageLoading"
+    indeterminate
+    color="primary"
+    class="mb-4"
+  />
+  <v-alert
+    v-if="loadError"
+    type="error"
+    variant="tonal"
+    density="compact"
+    class="mb-4"
+  >
+    <div class="d-flex flex-wrap align-center ga-3">
+      <span>{{ $t('freeNode.loadFailed') }}: {{ loadError }}</span>
+      <v-btn
+        size="small"
+        variant="outlined"
+        :loading="pageLoading"
+        @click="loadAll"
+      >
+        {{ $t('freeNode.retry') }}
+      </v-btn>
+    </div>
+  </v-alert>
+  <v-alert
+    v-if="actionError"
+    type="error"
+    variant="tonal"
+    density="compact"
+    closable
+    class="mb-4"
+    :text="actionError"
+    @click:close="actionError = ''"
+  />
+
+  <v-card class="mb-4">
+    <v-card-title>{{ $t('pages.freeNode') }}</v-card-title>
+    <v-card-text>
+      <p class="mb-3">
+        {{ $t('freeNode.desc') }}
+      </p>
+      <div class="text-subtitle-1 font-weight-medium mb-3">
+        {{ $t('freeNode.chain') }}
+      </div>
+      <v-alert
+        type="warning"
+        variant="tonal"
+        density="compact"
+        :text="$t('freeNode.failClosed')"
+      />
+    </v-card-text>
+  </v-card>
+
+  <v-skeleton-loader
+    v-if="pageLoading && !status && !pool"
+    type="card, card"
+  />
+
+  <v-card
+    v-if="status"
+    class="mb-4"
+    :loading="switching || registering"
+  >
+    <v-card-title>{{ $t('freeNode.node') }}</v-card-title>
+    <v-card-text>
+      <div class="text-subtitle-2 mb-1">
+        {{ $t('freeNode.mode') }}
+      </div>
+      <v-radio-group
+        v-model="selectedMode"
+        inline
+        hide-details
+        :disabled="freeBusy"
+        @update:model-value="onModeChange"
+      >
+        <v-radio
+          :label="$t('freeNode.modeWg')"
+          value="wg"
+        />
+        <v-radio
+          :label="$t('freeNode.modeAwg')"
+          value="awg"
+        />
+        <v-radio
+          :label="$t('freeNode.modeMasqueH3')"
+          value="masque-h3"
+        />
+        <v-radio
+          :label="$t('freeNode.modeMasqueH2')"
+          value="masque-h2"
+        />
+      </v-radio-group>
+      <v-alert
+        v-if="!status.mode"
+        type="info"
+        variant="tonal"
+        density="compact"
+        class="mt-3"
+        :text="$t('freeNode.selectModeFirst')"
+      />
+
+      <div class="d-flex flex-wrap align-center ga-2 mt-4">
+        <v-chip
+          size="small"
+          variant="flat"
+          :color="status.registered ? 'success' : 'grey'"
+        >
+          {{ status.registered ? $t('freeNode.registered') : $t('freeNode.notRegistered') }}
+        </v-chip>
+        <v-chip
+          size="small"
+          variant="flat"
+          :color="status.core_running ? 'success' : 'error'"
+        >
+          {{ status.core_running ? $t('freeNode.coreRunning') : $t('freeNode.coreStopped') }}
+        </v-chip>
+        <v-chip
+          v-if="status.warp_registered"
+          size="small"
+          variant="tonal"
+          color="primary"
+        >
+          {{ $t('freeNode.warpProfile') }}
+        </v-chip>
+        <v-chip
+          v-if="status.masque_registered"
+          size="small"
+          variant="tonal"
+          color="primary"
+        >
+          {{ $t('freeNode.masqueProfile') }}
+        </v-chip>
+        <v-chip
+          v-if="status.tag"
+          size="small"
+          variant="outlined"
+        >
+          {{ $t('objects.tag') }}: {{ status.tag }}
+        </v-chip>
+      </div>
+
+      <div
+        v-if="status.profile?.endpoint"
+        class="text-body-2 mt-3"
+      >
+        <span class="text-medium-emphasis">{{ $t('freeNode.endpoint') }}:</span>
+        {{ status.profile.endpoint }}
+      </div>
+      <div
+        v-if="profileAddress"
+        class="text-body-2 mt-1"
+      >
+        <span class="text-medium-emphasis">{{ $t('freeNode.address') }}:</span>
+        {{ profileAddress }}
+      </div>
+
+      <v-row
+        align="center"
+        class="mt-2"
+      >
+        <v-col cols="auto">
+          <v-btn
+            color="primary"
+            :loading="registering"
+            :disabled="freeBusy"
+            @click="register"
+          >
+            {{ status.registered ? $t('freeNode.reregister') : $t('freeNode.register') }}
+          </v-btn>
+        </v-col>
+        <v-col cols="auto">
+          <v-btn
+            color="secondary"
+            variant="outlined"
+            append-icon="mdi-speedometer"
+            :loading="testingFree"
+            :disabled="freeBusy || !status.mode"
+            @click="testFree"
+          >
+            {{ $t('freeNode.test') }}
+          </v-btn>
+        </v-col>
+      </v-row>
+
+      <v-alert
+        v-if="freeTest"
+        :type="freeTest.ok ? 'success' : 'error'"
+        variant="tonal"
+        density="compact"
+        class="mt-2"
+      >
+        <template v-if="freeTest.ok">
+          <span v-if="freeTest.exit_ip">{{ $t('freeNode.exitIp') }}: {{ freeTest.exit_ip }}</span>
+          <span v-if="freeTest.delay_ms != null"> · {{ $t('freeNode.delay') }}: {{ freeTest.delay_ms }} ms</span>
+        </template>
+        <template v-else>
+          {{ $t('freeNode.testFailed') }}<span v-if="freeTest.error">: {{ freeTest.error }}</span>
+        </template>
+        <div
+          v-if="freeTest.tested_at"
+          class="text-caption"
+        >
+          {{ $t('freeNode.lastTest') }}: {{ formatTime(freeTest.tested_at) }}
+        </div>
+      </v-alert>
+    </v-card-text>
+  </v-card>
+
+  <v-card
+    v-if="pool"
+    class="mb-4"
+    :loading="saving || refreshing"
+  >
+    <v-card-title>{{ $t('freeNode.vpngate') }}</v-card-title>
+    <v-card-text>
+      <p class="mb-3">
+        {{ $t('freeNode.vpngateDesc') }}
+      </p>
+      <v-alert
+        v-if="!pool.warp_free_present"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="mb-4"
+        :text="$t('freeNode.warpMissing')"
+      />
+      <v-alert
+        v-if="pool.last_error"
+        type="error"
+        variant="tonal"
+        density="compact"
+        class="mb-4"
+        :text="pool.last_error"
+      />
+      <v-alert
+        v-if="pool.note"
+        type="info"
+        variant="tonal"
+        density="compact"
+        class="mb-4"
+        :text="pool.note"
+      />
+
+      <v-switch
+        v-model="form.enabled"
+        color="primary"
+        hide-details
+        :label="$t('freeNode.enabled')"
+        :disabled="poolBusy"
+      />
+      <v-row class="mt-1">
+        <v-col
+          cols="12"
+          md="6"
+        >
+          <v-select
+            v-model="form.countries"
+            multiple
+            chips
+            clearable
+            hide-details
+            :items="countryOptions"
+            :label="$t('freeNode.countries')"
+            :placeholder="$t('freeNode.allCountries')"
+            :disabled="poolBusy"
+          />
+          <div class="text-caption text-medium-emphasis mt-1">
+            {{ $t('freeNode.countriesHint') }}
+          </div>
+        </v-col>
+        <v-col
+          cols="6"
+          md="3"
+        >
+          <v-text-field
+            v-model.number="form.limit"
+            type="number"
+            min="1"
+            hide-details
+            :label="$t('freeNode.limit')"
+            :disabled="poolBusy"
+          />
+        </v-col>
+        <v-col
+          cols="6"
+          md="3"
+        >
+          <v-text-field
+            v-model.number="form.refreshHours"
+            type="number"
+            min="0"
+            hide-details
+            :label="$t('freeNode.refreshHours')"
+            :disabled="poolBusy"
+          />
+        </v-col>
+      </v-row>
+
+      <v-row
+        align="center"
+        class="mt-1"
+      >
+        <v-col cols="auto">
+          <v-btn
+            color="primary"
+            :loading="saving"
+            :disabled="poolBusy"
+            @click="saveConfig"
+          >
+            {{ $t('freeNode.saveConfig') }}
+          </v-btn>
+        </v-col>
+        <v-col cols="auto">
+          <v-btn
+            variant="outlined"
+            append-icon="mdi-refresh"
+            :loading="refreshing"
+            :disabled="poolBusy"
+            @click="refreshPool"
+          >
+            {{ $t('freeNode.refreshPool') }}
+          </v-btn>
+        </v-col>
+        <v-col cols="auto">
+          <v-btn
+            color="secondary"
+            variant="outlined"
+            append-icon="mdi-speedometer"
+            :loading="testingPool"
+            :disabled="poolBusy"
+            @click="testPool"
+          >
+            {{ $t('freeNode.test') }}
+          </v-btn>
+        </v-col>
+      </v-row>
+
+      <div class="d-flex flex-wrap align-center ga-2 mt-3">
+        <v-chip
+          size="small"
+          variant="tonal"
+        >
+          {{ $t('freeNode.poolTotal') }}: {{ pool.total }}
+        </v-chip>
+        <v-chip
+          size="small"
+          variant="tonal"
+        >
+          {{ $t('freeNode.selectedCount') }}: {{ pool.selected.length }}
+        </v-chip>
+        <v-chip
+          size="small"
+          variant="flat"
+          :color="pool.materialized ? 'success' : 'grey'"
+        >
+          {{ pool.materialized ? $t('freeNode.materialized') : $t('freeNode.notMaterialized') }}
+        </v-chip>
+        <v-chip
+          v-if="pool.exit_tag"
+          size="small"
+          variant="outlined"
+        >
+          {{ $t('objects.tag') }}: {{ pool.exit_tag }}
+        </v-chip>
+        <span class="text-body-2 text-medium-emphasis">
+          {{ $t('freeNode.lastRefresh') }}:
+          {{ pool.last_refresh > 0 ? formatTime(pool.last_refresh) : $t('freeNode.neverRefreshed') }}
+        </span>
+      </div>
+
+      <v-alert
+        v-if="poolTest"
+        :type="poolTest.ok ? 'success' : 'error'"
+        variant="tonal"
+        density="compact"
+        class="mt-3"
+      >
+        <template v-if="poolTest.ok">
+          <span v-if="poolTest.exit_ip">{{ $t('freeNode.exitIp') }}: {{ poolTest.exit_ip }}</span>
+          <span v-if="poolTest.delay_ms != null"> · {{ $t('freeNode.delay') }}: {{ poolTest.delay_ms }} ms</span>
+        </template>
+        <template v-else>
+          {{ $t('freeNode.testFailed') }}<span v-if="poolTest.error">: {{ poolTest.error }}</span>
+        </template>
+        <div
+          v-if="poolTest.tested_at"
+          class="text-caption"
+        >
+          {{ $t('freeNode.lastTest') }}: {{ formatTime(poolTest.tested_at) }}
+        </div>
+      </v-alert>
+
+      <div class="text-caption text-medium-emphasis mt-4 mb-1">
+        {{ $t('freeNode.classNote') }}
+      </div>
+      <v-table
+        v-if="pool.selected.length > 0"
+        density="compact"
+      >
+        <thead>
+          <tr>
+            <th>{{ $t('freeNode.colCountry') }}</th>
+            <th>{{ $t('freeNode.colIp') }}</th>
+            <th>{{ $t('freeNode.colPing') }}</th>
+            <th>{{ $t('freeNode.colSpeed') }}</th>
+            <th>{{ $t('freeNode.colClass') }}</th>
+            <th>{{ $t('freeNode.colOperator') }}</th>
+            <th>{{ $t('freeNode.colTag') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="node in pool.selected"
+            :key="node.hostname + '|' + node.ip"
+          >
+            <td>{{ node.country_long }} ({{ node.country_short }})</td>
+            <td>
+              {{ node.ip }}
+              <div
+                v-if="node.hostname"
+                class="text-caption text-medium-emphasis"
+              >
+                {{ node.hostname }}
+              </div>
+            </td>
+            <td>{{ node.ping }} ms</td>
+            <td>{{ formatSpeed(node.speed) }}</td>
+            <td>
+              <v-chip
+                size="small"
+                variant="flat"
+                :color="classColor(node.class)"
+              >
+                {{ $t(classLabelKey(node.class)) }}
+              </v-chip>
+              <div
+                v-if="node.class_reason"
+                class="text-caption text-medium-emphasis"
+              >
+                {{ node.class_reason }}
+              </div>
+            </td>
+            <td>{{ node.operator }}</td>
+            <td>{{ node.tag || '-' }}</td>
+          </tr>
+        </tbody>
+      </v-table>
+      <div
+        v-else
+        class="text-body-2 text-medium-emphasis"
+      >
+        {{ $t('noData') }}
+      </div>
+    </v-card-text>
+  </v-card>
+</template>
+
+<script lang="ts" setup>
+import { i18n } from '@/locales'
+import { Ref, computed, inject, onMounted, ref } from 'vue'
+import HttpUtils from '@/plugins/httputil'
+import { push } from 'notivue'
+
+type FreeNodeMode = '' | 'wg' | 'awg' | 'masque-h3' | 'masque-h2'
+type NodeClass = 'residential' | 'datacenter' | 'unknown'
+
+// One connectivity test, as api/testFreeNode and api/testVpnGate answer it and
+// as the status endpoints remember the last one. tested_at arrives either as
+// unix seconds or as a date string, depending on the endpoint.
+interface TestResult {
+  ok: boolean
+  exit_ip?: string
+  delay_ms?: number
+  error?: string
+  tested_at?: string | number
+}
+
+interface FreeNodeProfile {
+  kind: string
+  device_id?: string
+  ipv4?: string
+  ipv6?: string
+  endpoint?: string
+  updated_at?: string | number
+}
+
+// What api/getFreeNode answers, and what registerWarp / setFreeNodeMode
+// answer with after changing it.
+interface FreeNodeStatus {
+  tag: string
+  mode: FreeNodeMode
+  core_running: boolean
+  registered: boolean
+  warp_registered: boolean
+  masque_registered: boolean
+  profile?: FreeNodeProfile
+  last_test?: TestResult
+}
+
+interface VpnGateConfig {
+  enabled: boolean
+  countries: string[]
+  limit: number
+  refresh_hours: number
+}
+
+// One selected VPN Gate server. speed is in bits per second, ping in ms;
+// class is the backend's heuristic guess, class_reason says why.
+interface VpnGateNode {
+  hostname: string
+  ip: string
+  country_long: string
+  country_short: string
+  ping: number
+  speed: number
+  sessions: number
+  operator: string
+  score: number
+  class: NodeClass
+  class_reason: string
+  tag: string
+}
+
+// What api/getVpnGatePool answers, and what refreshVpnGate /
+// setVpnGateConfig answer with after changing it. last_refresh is unix
+// seconds, 0 when the pool was never refreshed.
+interface VpnGatePool {
+  config: VpnGateConfig
+  total: number
+  countries: Record<string, number>
+  selected: VpnGateNode[]
+  last_refresh: number
+  last_error?: string
+  warp_free_present: boolean
+  exit_tag: string
+  materialized: boolean
+  note?: string
+  class_note: string
+  last_test?: TestResult
+}
+
+const loading: Ref = inject('loading') ?? ref(false)
+const pageLoading = ref(false)
+const loadError = ref('')
+const actionError = ref('')
+
+const status = ref<FreeNodeStatus | null>(null)
+const selectedMode = ref<FreeNodeMode>('')
+const freeTest = ref<TestResult | null>(null)
+const switching = ref(false)
+const registering = ref(false)
+const testingFree = ref(false)
+const freeBusy = computed((): boolean => switching.value || registering.value || testingFree.value)
+
+const pool = ref<VpnGatePool | null>(null)
+const poolTest = ref<TestResult | null>(null)
+const form = ref({ enabled: false, countries: [] as string[], limit: 10, refreshHours: 12 })
+const saving = ref(false)
+const refreshing = ref(false)
+const testingPool = ref(false)
+const poolBusy = computed((): boolean => saving.value || refreshing.value || testingPool.value)
+
+const profileAddress = computed((): string => {
+  const profile = status.value?.profile
+  if (!profile) return ''
+  return [profile.ipv4, profile.ipv6].filter((addr): addr is string => !!addr).join(' / ')
+})
+
+// Country choices come from the pool itself, biggest first, with the count
+// shown. A country picked earlier but absent from the current pool stays in
+// the list so it does not silently vanish from the form.
+const countryOptions = computed((): { title: string, value: string }[] => {
+  const counts = new Map<string, number>(Object.entries(pool.value?.countries ?? {}))
+  for (const code of form.value.countries) {
+    if (!counts.has(code)) counts.set(code, 0)
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([code, count]) => ({ title: count > 0 ? `${code} (${count})` : code, value: code }))
+})
+
+onMounted(() => {
+  loadAll()
+})
+
+const toastSuccess = (key: string) => {
+  push.success({
+    title: i18n.global.t('success'),
+    duration: 5000,
+    message: i18n.global.t(key),
+  })
+}
+
+const applyStatus = (data: FreeNodeStatus) => {
+  status.value = data
+  selectedMode.value = data.mode
+  if (data.last_test) freeTest.value = data.last_test
+}
+
+// The form is only (re)filled from the saved config on load and on save, so a
+// manual pool refresh never throws away edits the user has not saved yet.
+const applyPool = (data: VpnGatePool, syncForm: boolean) => {
+  pool.value = data
+  if (data.last_test) poolTest.value = data.last_test
+  if (syncForm) {
+    form.value = {
+      enabled: data.config.enabled,
+      countries: [...(data.config.countries ?? [])],
+      limit: data.config.limit,
+      refreshHours: data.config.refresh_hours,
+    }
+  }
+}
+
+const loadAll = async () => {
+  pageLoading.value = true
+  loading.value = true
+  loadError.value = ''
+  const [freeMsg, poolMsg] = await Promise.all([
+    HttpUtils.get<FreeNodeStatus>('api/getFreeNode'),
+    HttpUtils.get<VpnGatePool>('api/getVpnGatePool'),
+  ])
+  const errors: string[] = []
+  if (freeMsg.success && freeMsg.obj) {
+    applyStatus(freeMsg.obj)
+  } else if (freeMsg.msg) {
+    errors.push(freeMsg.msg)
+  }
+  if (poolMsg.success && poolMsg.obj) {
+    applyPool(poolMsg.obj, true)
+  } else if (poolMsg.msg) {
+    errors.push(poolMsg.msg)
+  }
+  loadError.value = errors.join('; ')
+  pageLoading.value = false
+  loading.value = false
+}
+
+// Switching or registering the free node changes whether the VPN Gate exit
+// has its WARP hop, so the pool status (warp_free_present, materialized) is
+// re-read afterwards without touching the form.
+const reloadPool = async () => {
+  const msg = await HttpUtils.get<VpnGatePool>('api/getVpnGatePool')
+  if (msg.success && msg.obj) applyPool(msg.obj, false)
+}
+
+const onModeChange = async (value: unknown) => {
+  if (typeof value !== 'string' || value === '') return
+  const mode = value as FreeNodeMode
+  if (!status.value || mode === status.value.mode) return
+  actionError.value = ''
+  switching.value = true
+  const msg = await HttpUtils.post<FreeNodeStatus>('api/setFreeNodeMode', { mode })
+  switching.value = false
+  if (msg.success && msg.obj) {
+    applyStatus(msg.obj)
+    toastSuccess('freeNode.switchSuccess')
+    reloadPool()
+  } else {
+    // Roll the radio back to the mode the backend still has; HttpUtils has
+    // already toasted the error, and it is repeated inline as well.
+    selectedMode.value = status.value.mode
+    actionError.value = msg.msg
+  }
+}
+
+const register = async () => {
+  actionError.value = ''
+  registering.value = true
+  const msg = await HttpUtils.post<FreeNodeStatus>('api/registerWarp', {})
+  registering.value = false
+  if (msg.success && msg.obj) {
+    applyStatus(msg.obj)
+    toastSuccess('freeNode.registerSuccess')
+    reloadPool()
+  } else {
+    actionError.value = msg.msg
+  }
+}
+
+const runTest = async (url: string, busy: Ref<boolean>, result: Ref<TestResult | null>) => {
+  actionError.value = ''
+  busy.value = true
+  const msg = await HttpUtils.post<TestResult>(url, {})
+  busy.value = false
+  if (msg.success && msg.obj) {
+    result.value = msg.obj
+    if (msg.obj.ok) toastSuccess('freeNode.testSuccess')
+  } else {
+    result.value = { ok: false, error: msg.msg, tested_at: new Date().toISOString() }
+  }
+}
+
+const testFree = () => runTest('api/testFreeNode', testingFree, freeTest)
+const testPool = () => runTest('api/testVpnGate', testingPool, poolTest)
+
+const saveConfig = async () => {
+  if (!pool.value) return
+  actionError.value = ''
+  // A cleared or nonsensical number field falls back to the saved value
+  // instead of posting NaN to the backend.
+  const limit = Number.isFinite(form.value.limit) && form.value.limit >= 1
+    ? Math.floor(form.value.limit)
+    : pool.value.config.limit
+  const refreshHours = Number.isFinite(form.value.refreshHours) && form.value.refreshHours >= 0
+    ? Math.floor(form.value.refreshHours)
+    : pool.value.config.refresh_hours
+  form.value.limit = limit
+  form.value.refreshHours = refreshHours
+  saving.value = true
+  const msg = await HttpUtils.post<VpnGatePool>('api/setVpnGateConfig', {
+    enabled: form.value.enabled ? 'true' : 'false',
+    countries: form.value.countries.join(','),
+    limit,
+    refresh_hours: refreshHours,
+  })
+  saving.value = false
+  if (msg.success && msg.obj) {
+    applyPool(msg.obj, true)
+    toastSuccess('freeNode.saveSuccess')
+  } else {
+    actionError.value = msg.msg
+  }
+}
+
+const refreshPool = async () => {
+  actionError.value = ''
+  refreshing.value = true
+  const msg = await HttpUtils.post<VpnGatePool>('api/refreshVpnGate', {})
+  refreshing.value = false
+  if (msg.success && msg.obj) {
+    applyPool(msg.obj, false)
+    toastSuccess('freeNode.refreshSuccess')
+  } else {
+    actionError.value = msg.msg
+  }
+}
+
+const formatTime = (value: string | number): string => {
+  const locale = i18n.global.locale.value.replace('zh', 'zh-')
+  const date = typeof value === 'number'
+    ? new Date(value < 1e12 ? value * 1000 : value)
+    : new Date(value)
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString(locale)
+}
+
+const formatSpeed = (bps: number): string => `${(bps / 1e6).toFixed(1)} Mbps`
+
+const classColor = (nodeClass: NodeClass): string => {
+  switch (nodeClass) {
+    case 'residential': return 'success'
+    case 'datacenter': return 'grey'
+    default: return 'warning'
+  }
+}
+
+const classLabelKey = (nodeClass: NodeClass): string => {
+  switch (nodeClass) {
+    case 'residential': return 'freeNode.classResidential'
+    case 'datacenter': return 'freeNode.classDatacenter'
+    default: return 'freeNode.classUnknown'
+  }
+}
+</script>

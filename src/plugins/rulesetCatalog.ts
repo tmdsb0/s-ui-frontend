@@ -9,7 +9,7 @@ export interface CatalogRuleset {
 }
 
 const srs = (kind: 'geosite' | 'geoip', name: string): string =>
-  `https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/${kind}/${name}.srs`
+  `https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/${kind}/${name}.srs`
 
 const entry = (tag: string, url: string): CatalogRuleset => ({
   tag,
