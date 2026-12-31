@@ -258,6 +258,26 @@
             {{ item.inbounds?.length }}
           </span>
         </template>
+        <template #item.exit="{ item }">
+          <div class="text-start">
+            <v-tooltip
+              v-if="clientExitValue(item.name)"
+              activator="parent"
+              location="top"
+              :text="clientExitValue(item.name)"
+            />
+            <span :class="{ 'text-error': clientExitOffline[item.name] }">{{ clientExitLabel(item.name) }}</span>
+            <v-chip
+              v-if="clientExitOffline[item.name]"
+              size="small"
+              variant="flat"
+              color="error"
+              class="ml-1"
+            >
+              {{ $t('freeNode.exitOffline') }}
+            </v-chip>
+          </div>
+        </template>
         <template #item.volume="{ item }">
           <div
             v-tooltip:top="'↓' + HumanReadable.sizeFormat(item.down) + ' - ' + HumanReadable.sizeFormat(item.up) + '↑'"
@@ -430,8 +450,9 @@ import Stats from '@/layouts/modals/Stats.vue'
 import Sessions from '@/layouts/modals/Sessions.vue'
 import { Client } from '@/types/clients'
 import { Inbound } from '@/types/inbounds'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { HumanReadable } from '@/plugins/utils'
+import { clientExitNodeValue, parseClientExit, type ExitPoolNode } from '@/plugins/exitSelection'
 import { i18n, locale } from '@/locales'
 import { useDisplay } from 'vuetify'
 import HttpUtils from '@/plugins/httputil'
@@ -494,6 +515,9 @@ const headers = [
   { title: i18n.global.t('client.desc'), key: 'desc' },
   { title: i18n.global.t('client.group'), key: 'group' },
   { title: i18n.global.t('pages.inbounds'), key: 'inbounds', width: 10 },
+  // Not a client field: the mapping lives behind api/getClientExits, so
+  // there is nothing on the row to sort by.
+  { title: i18n.global.t('freeNode.exitLabel'), key: 'exit', sortable: false },
   { title: i18n.global.t('actions.action'), key: 'actions', sortable: false },
   // Sorted by what was used, not by the quota: with unlimited clients every
   // volume is 0 and the column did not sort at all (#1277).
@@ -504,6 +528,69 @@ const headers = [
   { title: i18n.global.t('date.lastOnline'), key: 'onlineAt' },
   { key: 'data-table-group', width: 0 },
 ]
+
+// Per-client exits, keyed by client name, from api/getClientExits. Until
+// that load lands (or if it fails) the column shows '-' rather than
+// claiming every client follows its inbound. Pool nodes are only read to
+// put a country next to a pinned node's IP.
+interface ClientExitsReply {
+  exits: Record<string, string>
+  offline: Record<string, boolean>
+}
+interface VpnGatePoolReply {
+  nodes?: ExitPoolNode[]
+  selected?: ExitPoolNode[]
+}
+const clientExits = ref<Record<string, string>>({})
+const clientExitOffline = ref<Record<string, boolean>>({})
+const clientExitsLoaded = ref(false)
+const exitNodeCountries = ref<Record<string, string>>({})
+
+const loadClientExits = async () => {
+  const [exitsMsg, poolMsg] = await Promise.all([
+    HttpUtils.get<ClientExitsReply>('api/getClientExits'),
+    HttpUtils.get<VpnGatePoolReply>('api/getVpnGatePool'),
+  ])
+  if (exitsMsg.success && exitsMsg.obj) {
+    clientExits.value = exitsMsg.obj.exits ?? {}
+    clientExitOffline.value = exitsMsg.obj.offline ?? {}
+    clientExitsLoaded.value = true
+  }
+  if (poolMsg.success && poolMsg.obj) {
+    const nodes = [...(poolMsg.obj.nodes ?? []), ...(poolMsg.obj.selected ?? [])]
+    exitNodeCountries.value = Object.fromEntries(
+      nodes
+        .filter(n => n.hostname && n.ip)
+        .map(n => [clientExitNodeValue(n), n.country_long || n.country_short || '']),
+    )
+  }
+}
+
+onMounted(loadClientExits)
+
+const clientExitValue = (name: string): string => clientExits.value[name] ?? ''
+
+const clientExitLabel = (name: string): string => {
+  if (!clientExitsLoaded.value) return '-'
+  const value = clientExitValue(name)
+  const parsed = parseClientExit(value)
+  switch (parsed.kind) {
+    case 'default':
+      return i18n.global.t('freeNode.clientExitDefault')
+    case 'direct':
+      return i18n.global.t('freeNode.exitDirect')
+    case 'warp':
+      return i18n.global.t('freeNode.exitWarp')
+    case 'vpngate-group':
+      return i18n.global.t('freeNode.exitVpnGate')
+    case 'vpngate-node': {
+      const country = exitNodeCountries.value[value]
+      return country ? `${country} ${parsed.ip}` : `${parsed.hostname} ${parsed.ip}`
+    }
+    default:
+      return value
+  }
+}
 
 const itemPerPage = ref(localStorage.getItem('items-per-page') || '10')
 
@@ -525,6 +612,8 @@ const showModal = async (id: number) => {
 }
 const closeModal = () => {
   modal.value.visible = false
+  // The dialog may have saved a new exit (or a rename); re-read the mapping.
+  loadClientExits()
 }
 
 const toggling = ref<Record<number, boolean>>({})
@@ -543,7 +632,10 @@ const toggleEnable = async (item: ClientRow, val: boolean) => {
 const delClient = async (id: number) => {
   const index = clients.value.findIndex(c => c.id === id)
   const success = await Data().save("clients", "del", id)
-  if (success) delOverlay.value[index] = false
+  if (success) {
+    delOverlay.value[index] = false
+    loadClientExits()
+  }
 }
 
 const qrcode = ref({
@@ -635,6 +727,7 @@ const addBulk = () => {
 
 const closeAddBulk = () => {
   addBulkModal.value = false
+  loadClientExits()
 }
 
 const editBulkModal = ref(false)
@@ -646,6 +739,7 @@ const editBulk = () => {
 
 const closeEditBulk = () => {
   editBulkModal.value = false
+  loadClientExits()
 }
 
 const resetTrafficModal = ref(false)

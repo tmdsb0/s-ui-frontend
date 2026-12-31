@@ -255,6 +255,29 @@
                 </v-col>
               </v-row>
               <v-row>
+                <v-col cols="12">
+                  <v-select
+                    v-model="exitValue"
+                    :items="exitItems"
+                    :label="$t('freeNode.exitLabel')"
+                    hide-details
+                    :loading="exitLoadPending"
+                    @update:model-value="exitDirty = true"
+                  />
+                  <div class="text-caption text-medium-emphasis mt-1">
+                    {{ $t('freeNode.clientExitHint') }}
+                  </div>
+                  <v-alert
+                    v-if="exitOffline"
+                    type="error"
+                    variant="tonal"
+                    density="compact"
+                    class="mt-2"
+                    :text="exitOfflineText"
+                  />
+                </v-col>
+              </v-row>
+              <v-row>
                 <v-col>
                   <v-select
                     v-model="clientInbounds"
@@ -437,8 +460,28 @@ import { createClient, randomConfigs, updateConfigs, Link, shuffleConfigs } from
 import DatePick from '@/components/DateTime.vue'
 import { HumanReadable } from '@/plugins/utils'
 import Data from '@/store/modules/data'
+import HttpUtils from '@/plugins/httputil'
+import { buildExitNodeItems, parseClientExit, type ExitNodeItem, type ExitPoolNode } from '@/plugins/exitSelection'
 import { locale } from '@/locales'
+import { push } from 'notivue'
 import type { PropType } from 'vue'
+
+// api/getClientExits answers with the per-client exit mapping keyed by
+// client name; '' (or no entry) means the client follows its inbound's
+// exit. offline marks clients whose pinned node has left the pool.
+// api/setClientExit takes { client, exit } with the same value format.
+interface ClientExitsReply {
+  exits: Record<string, string>
+  offline: Record<string, boolean>
+}
+// The slice of api/getVpnGatePool the exit dropdown needs: the selected
+// countries the node options are filtered by, and the pool nodes
+// themselves (older backends only send the materialised selected few).
+interface VpnGatePoolReply {
+  config?: { countries?: string[] }
+  nodes?: ExitPoolNode[]
+  selected?: ExitPoolNode[]
+}
 
 // The per-protocol credentials of a client. The type is internal to
 // @/types/clients, so it is taken from what builds one.
@@ -469,6 +512,35 @@ export default {
       links: <Link[]>[],
       extLinks: <Link[]>[],
       subLinks: <Link[]>[],
+      // The per-client exit chosen in the form, kept outside the client
+      // object: it is stored by api/setClientExit, not in the client
+      // config. '' follows the inbound's exit.
+      exitValue: '',
+      // Set when the operator actually touched the dropdown. If loading
+      // the current mapping failed and they did not, saving must not send
+      // the '' placeholder and silently clear a mapping we never saw.
+      exitDirty: false,
+      exitLoadFailed: false,
+      // True while the mapping/node options are still loading. Saving in
+      // that window without touching the dropdown must not send the ''
+      // placeholder either: the stored mapping has not been seen yet.
+      exitLoadPending: false,
+      // The stored exit value the backend reported offline, '' when none.
+      // Kept as a value, not a flag: picking a different exit in the
+      // dropdown must not keep the offline alert (now naming the new
+      // choice), and picking the offline node again must bring it back.
+      exitOfflineValue: '',
+      // Specific VPN Gate pool nodes offered as exits, loaded from
+      // api/getVpnGatePool when the dialog opens. Empty until (or unless)
+      // that load lands; the built-in options never depend on it.
+      exitNodeItems: [] as ExitNodeItem[],
+      // Id of a just-created client, once the save lands. If setting the
+      // exit then fails and the dialog stays open, a retry must edit that
+      // client instead of creating a second one.
+      savedId: 0,
+      // Goes up on every open/reset so a slow exit load from a previous
+      // opening cannot backfill this one.
+      exitLoadSeq: 0,
     }
   },
   computed: {
@@ -521,6 +593,34 @@ export default {
       const date = new Date(ts*1000)
       return date.toLocaleString(locale)
     },
+    exitItems(): ExitNodeItem[] {
+      const items = [
+        { title: this.$t('freeNode.clientExitDefault'), value: '' },
+        { title: this.$t('freeNode.exitDirect'), value: 'direct' },
+        { title: this.$t('freeNode.exitWarp'), value: 'warp-free' },
+        { title: this.$t('freeNode.exitVpnGate'), value: 'exit-vpngate' },
+        ...this.exitNodeItems,
+      ]
+      // A stored exit outside the known options (e.g. a pool node that has
+      // since rotated out and the pool load failed) stays visible and
+      // selectable as itself, so saving never silently clears it.
+      if (this.exitValue && !items.some(i => i.value === this.exitValue)) {
+        const parsed = parseClientExit(this.exitValue)
+        const title = parsed.kind === 'vpngate-node'
+          ? `${parsed.hostname} ${parsed.ip}`
+          : this.exitValue
+        items.push({ title, value: this.exitValue })
+      }
+      return items
+    },
+    exitOffline(): boolean {
+      return this.exitOfflineValue !== '' && this.exitOfflineValue === this.exitValue
+    },
+    exitOfflineText(): string {
+      const parsed = parseClientExit(this.exitValue)
+      const node = parsed.kind === 'vpngate-node' ? `${parsed.hostname} ${parsed.ip}` : this.exitValue
+      return this.$t('freeNode.clientExitOffline', { node })
+    },
     percent() :number { return this.client.volume>0 ? Math.round((this.client.up + this.client.down) *100 / this.client.volume) : 0 },
     percentColor() :string { return (this.client.up+this.client.down) >= this.client.volume ? 'error' : this.percent>90 ? 'warning' : 'success' },
   },
@@ -532,7 +632,15 @@ export default {
     },
   },
   methods: {
-    async updateData(id: number) {
+    async updateData(id: number, loadExit = true) {
+      const seq = ++this.exitLoadSeq
+      this.exitValue = ''
+      this.exitDirty = false
+      this.exitLoadFailed = false
+      this.exitLoadPending = loadExit
+      this.exitOfflineValue = ''
+      this.exitNodeItems = []
+      this.savedId = 0
       if (id > 0) {
         this.loading = true
         const newData = await Data().loadClients(id)
@@ -551,15 +659,57 @@ export default {
       this.subLinks = this.client.links?.filter(l => l.type == 'sub')?? []
       this.tab = "t1"
       this.loading = false
+      if (loadExit) {
+        // The mapping first: which node is pinned decides what the node
+        // options must include even when the country filter drops it.
+        if (id > 0) await this.loadClientExit(this.client.name, seq)
+        if (seq === this.exitLoadSeq) await this.loadExitNodes(seq)
+        if (seq === this.exitLoadSeq) this.exitLoadPending = false
+      }
+    },
+    // Backfill the exit dropdown from the stored mapping; no mapping (or
+    // an empty exit) means the client follows its inbound's exit.
+    async loadClientExit(name: string, seq: number) {
+      const msg = await HttpUtils.get<ClientExitsReply>('api/getClientExits')
+      if (seq !== this.exitLoadSeq) return
+      if (!msg.success || !msg.obj) {
+        // HttpUtils has already shown the backend error.
+        this.exitLoadFailed = true
+        return
+      }
+      // A choice already made while this was loading wins over the
+      // backfill; the offline flag still describes the stored mapping.
+      if (!this.exitDirty) this.exitValue = msg.obj.exits?.[name] ?? ''
+      this.exitOfflineValue = msg.obj.offline?.[name] === true ? (msg.obj.exits?.[name] ?? '') : ''
+    },
+    // Offer each pool node in the selected countries as a specific exit,
+    // by 'vpngate:<hostname>|<ip>', labelled with its country and IP. The
+    // pinned node is always included. Best-effort: a failed load leaves
+    // the built-in options untouched and never blocks the dialog.
+    async loadExitNodes(seq: number) {
+      const msg = await HttpUtils.get<VpnGatePoolReply>('api/getVpnGatePool')
+      if (seq !== this.exitLoadSeq) return
+      if (!msg.success || !msg.obj) {
+        this.exitNodeItems = []
+        return
+      }
+      const nodes = msg.obj.nodes?.length ? msg.obj.nodes : (msg.obj.selected ?? [])
+      this.exitNodeItems = buildExitNodeItems(nodes, msg.obj.config?.countries ?? [], this.exitValue, {
+        current: this.$t('freeNode.currentExit'),
+        notInPool: this.$t('freeNode.exitNodeNotInPool'),
+      })
     },
     closeModal() {
-      this.updateData(0) // reset
+      this.updateData(0, false) // reset
       this.$emit('close')
     },
     async saveChanges() {
       if (!this.$props.visible) return
+      // A retry after the client saved but the exit did not edits the
+      // client that was just created, under its own id.
+      const effectiveId = this.$props.id > 0 ? this.$props.id : this.savedId
       // check duplicate name
-      const isDuplicateName = Data().checkClientName(this.$props.id, this.client.name)
+      const isDuplicateName = Data().checkClientName(effectiveId, this.client.name)
       if (isDuplicateName) return
 
       // check if delayStart is true and autoReset is false, set expiry to 0
@@ -571,8 +721,45 @@ export default {
       this.client.links = [
                         ...this.extLinks.filter(l => l.uri != ''),
                         ...this.subLinks.filter(l => l.uri != '')]
-      const success = await Data().save("clients", this.$props.id == 0 ? "new" : "edit", this.client)
-      if (success) this.closeModal()
+      const success = await Data().save("clients", effectiveId == 0 ? "new" : "edit", this.client)
+      if (success) {
+        // The name as saved: the exit mapping is keyed by it, so a rename
+        // in this same edit applies the exit to the new name.
+        const savedName = this.client.name
+        if (this.savedId == 0) {
+          const saved = Data().clients?.find(c => c.name === savedName)
+          if (saved?.id) {
+            this.savedId = saved.id
+            this.client.id = saved.id
+          }
+        }
+        if (!((this.exitLoadFailed || this.exitLoadPending) && !this.exitDirty)) {
+          const exitMsg = await HttpUtils.post<ClientExitsReply>('api/setClientExit', { client: savedName, exit: this.exitValue })
+          if (!exitMsg.success) {
+            // The client itself saved (and was reported as such); only
+            // the exit did not. HttpUtils shows the backend error when
+            // there is one; say it ourselves when the reply carried no
+            // message, so this never reads as a full success.
+            if (!exitMsg.msg) {
+              push.error({
+                title: this.$t('failed'),
+                message: this.$t('freeNode.exitLabel'),
+              })
+            }
+            this.loading = false
+            // Stay open so the exit can be fixed and retried, unless this
+            // was a creation whose id we could not learn: saving again
+            // would try to create it twice, so close and let the operator
+            // reopen it from the list.
+            if (this.$props.id == 0 && this.savedId == 0) this.closeModal()
+            return
+          }
+          this.exitDirty = false
+          this.exitLoadFailed = false
+          this.exitOfflineValue = exitMsg.obj?.offline?.[savedName] === true ? this.exitValue : ''
+        }
+        this.closeModal()
+      }
       this.loading = false
     },
     setDate(newDate:number){

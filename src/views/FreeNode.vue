@@ -642,6 +642,41 @@
       <div class="text-caption text-medium-emphasis mt-4 mb-1">
         {{ $t('freeNode.classNote') }}
       </div>
+      <div class="d-flex flex-wrap align-center ga-3 mb-1">
+        <span class="text-body-2">
+          {{ $t('freeNode.poolShowing', { shown: poolRows.length, total: poolTotal }) }}
+          <template v-if="form.countries.length && !showAllCountries">
+            · {{ $t('freeNode.poolSelectedCountries', { countries: form.countries.join(', ') }) }}
+          </template>
+          <template v-else>
+            · {{ $t('freeNode.allCountries') }}
+          </template>
+        </span>
+        <v-switch
+          v-model="showAllCountries"
+          color="primary"
+          density="compact"
+          hide-details
+          :label="$t('freeNode.showAllCountries')"
+          :disabled="!form.countries.length"
+        />
+      </div>
+      <v-alert
+        v-if="keptOutsideRows.length"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="mb-2"
+        :text="$t('freeNode.currentExitOutsideFilter', { country: keptOutsideRows[0].country_long || keptOutsideRows[0].country_short, ip: keptOutsideRows[0].ip })"
+      />
+      <v-alert
+        v-else-if="currentExitHidden"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="mb-2"
+        :text="$t('freeNode.currentExitNotInTable', { country: pool.selection?.country || '', ip: pool.selection?.ip || '' })"
+      />
       <v-table
         v-if="poolRows.length > 0"
         density="compact"
@@ -676,6 +711,15 @@
                 class="ml-1"
               >
                 {{ $t('freeNode.currentExit') }}
+              </v-chip>
+              <v-chip
+                v-if="keptOutsideRows.includes(node)"
+                size="small"
+                variant="tonal"
+                color="warning"
+                class="ml-1"
+              >
+                {{ $t('freeNode.outsideSelectedCountries') }}
               </v-chip>
               <div
                 v-if="node.hostname"
@@ -737,7 +781,7 @@
         v-else
         class="text-body-2 text-medium-emphasis"
       >
-        {{ $t('noData') }}
+        {{ allPoolRows.length && form.countries.length && !showAllCountries ? $t('freeNode.noNodesInCountries') : $t('noData') }}
       </div>
     </v-card-text>
   </v-card>
@@ -745,8 +789,9 @@
 
 <script lang="ts" setup>
 import { i18n } from '@/locales'
-import { Ref, computed, inject, onMounted, ref } from 'vue'
+import { Ref, computed, inject, onMounted, ref, watch } from 'vue'
 import HttpUtils from '@/plugins/httputil'
+import { filterPoolNodes } from '@/plugins/exitSelection'
 import { push } from 'notivue'
 
 type FreeNodeMode = '' | 'wg' | 'awg' | 'masque-h3' | 'masque-h2'
@@ -905,8 +950,39 @@ const selectingNodeId = ref('')
 // pool.selection.mode and re-synced whenever the pool is re-read.
 const selectionModeUi = ref<'auto' | 'manual'>('auto')
 const poolBusy = computed((): boolean => saving.value || refreshing.value || testingPool.value || testingNodes.value || selectingExit.value)
+// The row serving as exit right now: the backend marks it selected, and in
+// manual mode it is also the pinned node_id.
+const isCurrentExit = (node: VpnGateNode): boolean => {
+  if (node.selected) return true
+  const selection = pool.value?.selection
+  return selection?.mode === 'manual'
+    && selection.node_id != null
+    && node.id != null
+    && String(selection.node_id) === String(node.id)
+}
 // Manual picking is from the whole pool, not just the materialised few.
-const poolRows = computed((): VpnGateNode[] => pool.value?.nodes?.length ? pool.value.nodes : (pool.value?.selected ?? []))
+const allPoolRows = computed((): VpnGateNode[] => pool.value?.nodes?.length ? pool.value.nodes : (pool.value?.selected ?? []))
+// The table follows the country selection in the form (live, before saving):
+// only nodes in the selected countries show, all of them when none are
+// selected. The current exit node is exempt — it stays pinned at the top
+// even from an unselected country, so its status and test result are never
+// hidden by the filter. "Show all countries" lifts the filter entirely.
+const showAllCountries = ref(false)
+const filteredPool = computed(() => showAllCountries.value
+  ? { rows: allPoolRows.value, keptOutside: [] as VpnGateNode[] }
+  : filterPoolNodes(allPoolRows.value, form.value.countries, isCurrentExit))
+const poolRows = computed((): VpnGateNode[] => filteredPool.value.rows)
+const keptOutsideRows = computed((): VpnGateNode[] => filteredPool.value.keptOutside)
+const poolTotal = computed((): number => Math.max(pool.value?.total ?? 0, allPoolRows.value.length))
+// Picking countries again means "show me these": a leftover show-all from
+// an earlier selection must not keep the whole pool on screen.
+watch(() => form.value.countries, () => { showAllCountries.value = false }, { deep: true })
+// A manually pinned node that is not in the table at all (it has left the
+// pool): the offline alert above says traffic stops; this says where the
+// node went, so its absence from the table is not read as "no exit set".
+const currentExitHidden = computed((): boolean =>
+  pool.value?.selection?.mode === 'manual'
+  && !poolRows.value.some(isCurrentExit))
 
 const profileAddress = computed((): string => {
   const profile = status.value?.profile
@@ -1098,17 +1174,6 @@ const refreshPool = async () => {
   } else {
     actionError.value = msg.msg
   }
-}
-
-// The row serving as exit right now: the backend marks it selected, and in
-// manual mode it is also the pinned node_id.
-const isCurrentExit = (node: VpnGateNode): boolean => {
-  if (node.selected) return true
-  const selection = pool.value?.selection
-  return selection?.mode === 'manual'
-    && selection.node_id != null
-    && node.id != null
-    && String(selection.node_id) === String(node.id)
 }
 
 // Pin one pool node as the exit, or hand selection back to automatic. The
