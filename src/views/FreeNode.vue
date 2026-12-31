@@ -182,6 +182,17 @@
             {{ $t('freeNode.test') }}
           </v-btn>
         </v-col>
+        <v-col cols="auto">
+          <v-btn
+            variant="outlined"
+            append-icon="mdi-speedometer"
+            :loading="testingNodes"
+            :disabled="poolBusy || !pool?.selected?.length"
+            @click="testNodes"
+          >
+            {{ $t('freeNode.testNodes') }}
+          </v-btn>
+        </v-col>
       </v-row>
 
       <v-alert
@@ -408,6 +419,7 @@
             <th>{{ $t('freeNode.colClass') }}</th>
             <th>{{ $t('freeNode.colOperator') }}</th>
             <th>{{ $t('freeNode.colTag') }}</th>
+            <th>{{ $t('freeNode.colRealTest') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -444,6 +456,21 @@
             </td>
             <td>{{ node.operator }}</td>
             <td>{{ node.tag || '-' }}</td>
+            <td>
+              <template v-if="nodeTests[node.tag]?.ok">
+                {{ nodeTests[node.tag].exit_ip }} · {{ nodeTests[node.tag].delay_ms }} ms
+              </template>
+              <v-tooltip
+                v-else-if="nodeTests[node.tag]"
+                location="top"
+                :text="nodeTests[node.tag].error || $t('freeNode.testFailed')"
+              >
+                <template #activator="{ props }">
+                  <span v-bind="props" class="text-error">{{ $t('freeNode.testFailed') }}</span>
+                </template>
+              </v-tooltip>
+              <template v-else>-</template>
+            </td>
           </tr>
         </tbody>
       </v-table>
@@ -560,7 +587,9 @@ const form = ref({ enabled: false, countries: [] as string[], limit: 10, refresh
 const saving = ref(false)
 const refreshing = ref(false)
 const testingPool = ref(false)
-const poolBusy = computed((): boolean => saving.value || refreshing.value || testingPool.value)
+const testingNodes = ref(false)
+const nodeTests = ref<Record<string, { ok: boolean, exit_ip?: string, delay_ms?: number, error?: string }>>({})
+const poolBusy = computed((): boolean => saving.value || refreshing.value || testingPool.value || testingNodes.value)
 
 const profileAddress = computed((): string => {
   const profile = status.value?.profile
@@ -695,6 +724,21 @@ const runTest = async (url: string, busy: Ref<boolean>, result: Ref<TestResult |
 
 const testFree = () => runTest('api/testFreeNode', testingFree, freeTest)
 const testPool = () => runTest('api/testVpnGate', testingPool, poolTest)
+
+// Per-node real dial: the table ping is the official list's value, so each
+// selected node is dialled through its own endpoint tag to see which ones
+// actually carry traffic through WARP.
+const testNodes = async () => {
+  actionError.value = ''
+  testingNodes.value = true
+  const msg = await HttpUtils.post<Array<{ tag: string, ok: boolean, exit_ip?: string, delay_ms?: number, error?: string }>>('api/testVpnGateNodes', {})
+  testingNodes.value = false
+  if (msg.success && msg.obj) {
+    nodeTests.value = Object.fromEntries(msg.obj.map((r) => [r.tag, r]))
+  } else {
+    actionError.value = msg.msg
+  }
+}
 
 const saveConfig = async () => {
   if (!pool.value) return

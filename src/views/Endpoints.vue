@@ -114,13 +114,31 @@
           <v-row>
             <v-col>{{ $t('in.addr') }}</v-col>
             <v-col>
-              {{ item.address?.length>0 ? item.address[0] : '-' }}
+              {{ endpointAddr(item) }}
             </v-col>
           </v-row>
           <v-row>
             <v-col>{{ $t('in.port') }}</v-col>
             <v-col>
-              {{ item.listen_port>0 ? item.listen_port : '-' }}
+              {{ endpointPort(item) }}
+            </v-col>
+          </v-row>
+          <v-row>
+            <v-col>{{ $t('freeNode.exitIp') }}</v-col>
+            <v-col>
+              <template v-if="checkResults[item.tag]?.data?.IP">
+                {{ checkResults[item.tag].data?.IP }}
+              </template>
+              <v-tooltip
+                v-else-if="checkResults[item.tag]?.data?.IPError"
+                location="top"
+                :text="checkResults[item.tag].data?.IPError"
+              >
+                <template #activator="{ props }">
+                  <span v-bind="props">{{ $t('freeNode.testFailed') }}</span>
+                </template>
+              </v-tooltip>
+              <template v-else>-</template>
             </v-col>
           </v-row>
           <v-row v-if="item.type == 'openvpn-server'">
@@ -219,7 +237,6 @@
         <v-divider />
         <v-card-actions style="padding: 0;">
           <v-btn
-            v-if="!isManagedTag(item.tag)"
             :aria-label="$t('actions.edit')"
             icon="mdi-file-edit"
             @click="showModal(item.id)"
@@ -232,7 +249,6 @@
             />
           </v-btn>
           <v-btn
-            v-if="!isManagedTag(item.tag)"
             :aria-label="$t('actions.del')"
             icon="mdi-file-remove"
             style="margin-inline-start:0;"
@@ -276,7 +292,7 @@
             </v-card>
           </v-overlay>
           <v-icon
-            v-if="item.type == 'wireguard' && item.peers?.length>0 && !isManagedTag(item.tag)"
+            v-if="item.type == 'wireguard' && item.peers?.length>0"
             :aria-label="$t('a11y.qrCode')"
             class="me-2"
             @click="showQrCode(item.id)"
@@ -284,7 +300,7 @@
             mdi-qrcode
           </v-icon>
           <v-icon
-            v-if="item.type == 'openvpn-server' && item.mode != 'static_key' && item.users?.length>0 && !isManagedTag(item.tag)"
+            v-if="item.type == 'openvpn-server' && item.mode != 'static_key' && item.users?.length>0"
             :aria-label="$t('a11y.qrCode')"
             class="me-2"
             @click="showOvpnQrCode(item.id)"
@@ -330,6 +346,8 @@ interface CheckReply {
   OK: boolean
   Delay?: number
   Error?: string
+  IP?: string
+  IPError?: string
 }
 
 interface CheckResult {
@@ -360,6 +378,18 @@ const testingAll = ref(false)
 // An openvpn-server only accepts clients and dials nothing, so a latency test
 // through it has nowhere to go.
 const testable = (e: Endpoint): boolean => e.type != 'openvpn-server'
+
+// Address/port as the operator reads them: a wireguard endpoint shows its
+// tunnel address and listen port, an openvpn-client (VPN Gate) shows the
+// volunteer server it dials, a warp-free endpoint has neither stored (the
+// profile holds them) and shows its detour-free tag state as '-'.
+const endpointAddr = (item: any): string =>
+  item.address?.length > 0 ? item.address[0]
+    : item.server || item.peers?.[0]?.address || '-'
+const endpointPort = (item: any): string =>
+  item.listen_port > 0 ? String(item.listen_port)
+    : item.server_port > 0 ? String(item.server_port)
+    : item.peers?.[0]?.port > 0 ? String(item.peers[0].port) : '-'
 
 const checkAllEndpoints = async () => {
   const list = endpoints.value.filter(testable)

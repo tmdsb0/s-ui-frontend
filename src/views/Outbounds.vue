@@ -101,13 +101,31 @@
           <v-row>
             <v-col>{{ $t('in.addr') }}</v-col>
             <v-col>
-              {{ item.server?? '-' }}
+              {{ item.server || item.detour || (item.outbounds?.length ? item.outbounds.length + ' nodes' : '-') }}
             </v-col>
           </v-row>
           <v-row>
             <v-col>{{ $t('in.port') }}</v-col>
             <v-col>
-              {{ item.server_port?? '-' }}
+              {{ item.server_port || '-' }}
+            </v-col>
+          </v-row>
+          <v-row>
+            <v-col>{{ $t('freeNode.exitIp') }}</v-col>
+            <v-col>
+              <template v-if="checkResults[item.tag]?.data?.IP">
+                {{ checkResults[item.tag].data?.IP }}
+              </template>
+              <v-tooltip
+                v-else-if="checkResults[item.tag]?.data?.IPError"
+                location="top"
+                :text="checkResults[item.tag].data?.IPError"
+              >
+                <template #activator="{ props }">
+                  <span v-bind="props">{{ $t('freeNode.testFailed') }}</span>
+                </template>
+              </v-tooltip>
+              <template v-else>-</template>
             </v-col>
           </v-row>
           <v-row>
@@ -197,7 +215,6 @@
         <v-divider />
         <v-card-actions style="padding: 0;">
           <v-btn
-            v-if="!isManagedTag(item.tag)"
             :aria-label="$t('actions.edit')"
             icon="mdi-file-edit"
             @click="showModal(item.id)"
@@ -210,7 +227,6 @@
             />
           </v-btn>
           <v-btn
-            v-if="!isManagedTag(item.tag)"
             :aria-label="$t('actions.del')"
             icon="mdi-file-remove"
             style="margin-inline-start:0;"
@@ -290,6 +306,8 @@ interface CheckReply {
   OK: boolean
   Delay?: number
   Error?: string
+  IP?: string
+  IPError?: string
 }
 
 interface CheckResult {
