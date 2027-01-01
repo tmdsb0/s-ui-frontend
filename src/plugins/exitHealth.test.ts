@@ -12,7 +12,7 @@ import {
 describe('normalizeHealth', () => {
   it('passes a ready node through with exit ip and latency', () => {
     expect(normalizeHealth({ state: 'ready', exit_ip: '203.0.113.9', latency_ms: 123, last_check: 1700000000 }))
-      .toEqual({ state: 'ready', exitIp: '203.0.113.9', latencyMs: 123, lastCheck: 1700000000, error: '' })
+      .toEqual({ state: 'ready', exitIp: '203.0.113.9', latencyMs: 123, lastCheck: 1700000000, error: '', category: '', stale: false })
   })
 
   it('degrades missing health (older backend) to unknown, never ready', () => {
@@ -24,7 +24,13 @@ describe('normalizeHealth', () => {
 
   it('accepts delay_ms as the latency and treats last_check 0 as never', () => {
     const health = normalizeHealth({ state: 'connecting', delay_ms: 45, last_check: 0 })
-    expect(health).toEqual({ state: 'connecting', exitIp: '', latencyMs: 45, lastCheck: null, error: '' })
+    expect(health).toEqual({ state: 'connecting', exitIp: '', latencyMs: 45, lastCheck: null, error: '', category: '', stale: false })
+  })
+
+  it('keeps the failure category and stale flag', () => {
+    const health = normalizeHealth({ state: 'failed', category: 'Timeout', stale: true })
+    expect(health).toMatchObject({ category: 'timeout', stale: true })
+    expect(normalizeHealth({ state: 'ready' })).toMatchObject({ category: '', stale: false })
   })
 
   it('keeps the failure reason', () => {

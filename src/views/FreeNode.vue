@@ -182,17 +182,6 @@
             {{ $t('freeNode.test') }}
           </v-btn>
         </v-col>
-        <v-col cols="auto">
-          <v-btn
-            variant="outlined"
-            append-icon="mdi-speedometer"
-            :loading="testingNodes"
-            :disabled="poolBusy || !pool?.selected?.length"
-            @click="testNodes"
-          >
-            {{ $t('freeNode.testNodes') }}
-          </v-btn>
-        </v-col>
       </v-row>
 
       <v-alert
@@ -214,23 +203,6 @@
           class="text-caption"
         >
           {{ $t('freeNode.lastTest') }}: {{ formatTime(freeTest.tested_at) }}
-        </div>
-      </v-alert>
-
-      <v-alert
-        v-if="testingNodes"
-        type="info"
-        variant="tonal"
-        density="compact"
-        class="mt-3"
-      >
-        <div class="d-flex align-center ga-3">
-          <v-progress-circular
-            indeterminate
-            size="18"
-            width="2"
-          />
-          <span>{{ $t('freeNode.testWaiting') }}</span>
         </div>
       </v-alert>
 
@@ -501,6 +473,20 @@
         :text="$t('freeNode.selectionOffline', { country: pool.selection.country || '', ip: pool.selection.ip || '' })"
       />
       <v-alert
+        v-if="pool.selection?.alert"
+        type="error"
+        variant="flat"
+        density="compact"
+        class="mb-4"
+        :text="pool.selection.alert"
+      />
+      <div
+        v-if="selectionLastSwitchText"
+        class="text-caption text-medium-emphasis mb-3"
+      >
+        {{ selectionLastSwitchText }}
+      </div>
+      <v-alert
         v-if="!pool.warp_free_present"
         type="warning"
         variant="tonal"
@@ -579,6 +565,39 @@
           />
         </v-col>
       </v-row>
+      <v-row class="mt-1">
+        <v-col
+          cols="6"
+          md="3"
+        >
+          <v-text-field
+            v-model.number="form.probeIntervalMinutes"
+            type="number"
+            min="0"
+            hide-details
+            :label="$t('freeNode.probeInterval')"
+            :disabled="poolBusy"
+          />
+          <div class="text-caption text-medium-emphasis mt-1">
+            {{ $t('freeNode.probeIntervalHint') }}
+          </div>
+        </v-col>
+        <v-col
+          cols="12"
+          md="9"
+        >
+          <v-switch
+            v-model="form.autoFailover"
+            color="primary"
+            hide-details
+            :label="$t('freeNode.autoFailover')"
+            :disabled="poolBusy"
+          />
+          <div class="text-caption text-medium-emphasis mt-1">
+            {{ $t('freeNode.autoFailoverHint') }}
+          </div>
+        </v-col>
+      </v-row>
 
       <v-row
         align="center"
@@ -614,10 +633,76 @@
             :disabled="poolBusy"
             @click="testPool"
           >
-            {{ $t('freeNode.test') }}
+            {{ $t('freeNode.testCurrentExit') }}
+          </v-btn>
+        </v-col>
+        <v-col cols="auto">
+          <v-btn
+            color="primary"
+            variant="tonal"
+            append-icon="mdi-radar"
+            :loading="startingProbe"
+            :disabled="poolBusy || probe.running"
+            @click="startProbe"
+          >
+            {{ $t('freeNode.probeAllSelected') }}
+          </v-btn>
+        </v-col>
+        <v-col
+          v-if="probe.running"
+          cols="auto"
+        >
+          <v-btn
+            color="error"
+            variant="outlined"
+            :loading="cancellingProbe"
+            :disabled="cancellingProbe"
+            @click="cancelProbe"
+          >
+            {{ $t('freeNode.probeCancel') }}
           </v-btn>
         </v-col>
       </v-row>
+
+      <div
+        v-if="probe.running || probe.finishedAt || probe.truncated"
+        class="mt-3"
+      >
+        <div class="d-flex flex-wrap align-center ga-3 text-body-2">
+          <span v-if="probe.running">
+            {{ $t('freeNode.probeRunning', { done: probe.done, total: probe.total }) }}
+          </span>
+          <span v-else-if="probe.finishedAt">
+            {{ $t('freeNode.probeLastFinished') }}: {{ formatTime(probe.finishedAt) }}
+            ({{ probe.done }} / {{ probe.total }})
+          </span>
+          <span class="text-medium-emphasis">
+            {{ $t('freeNode.probeSummary', {
+              ready: healthCounts.ready,
+              failed: healthCounts.failed,
+              connecting: healthCounts.connecting,
+              untested: healthCounts.untested,
+            }) }}
+          </span>
+        </div>
+        <v-progress-linear
+          v-if="probe.running"
+          :model-value="probePercentValue"
+          :indeterminate="probe.total <= 0"
+          color="primary"
+          height="8"
+          rounded
+          class="mt-2"
+        />
+        <v-alert
+          v-if="probe.truncated"
+          type="warning"
+          variant="tonal"
+          density="compact"
+          class="mt-2"
+          :text="$t('freeNode.probeTruncated', { total: probe.total })"
+        />
+      </div>
 
       <div class="d-flex flex-wrap align-center ga-2 mt-3">
         <v-chip
@@ -720,8 +805,40 @@
         class="mb-2"
         :text="$t('freeNode.currentExitOutsideFilter', { country: keptOutsideRows[0].country_long || keptOutsideRows[0].country_short, ip: keptOutsideRows[0].ip })"
       />
+      <div class="d-flex flex-wrap align-center ga-3 mb-2">
+        <v-btn-toggle
+          v-model="healthFilter"
+          mandatory
+          density="compact"
+          color="primary"
+        >
+          <v-btn value="all">
+            {{ $t('freeNode.filterAll') }} ({{ healthCounts.all }})
+          </v-btn>
+          <v-btn value="ready">
+            {{ $t('freeNode.healthReady') }} ({{ healthCounts.ready }})
+          </v-btn>
+          <v-btn value="failed">
+            {{ $t('freeNode.healthFailed') }} ({{ healthCounts.failed }})
+          </v-btn>
+          <v-btn value="connecting">
+            {{ $t('freeNode.healthConnecting') }} ({{ healthCounts.connecting }})
+          </v-btn>
+          <v-btn value="untested">
+            {{ $t('freeNode.healthUnknown') }} ({{ healthCounts.untested }})
+          </v-btn>
+        </v-btn-toggle>
+        <v-select
+          v-model="healthSort"
+          hide-details
+          density="compact"
+          class="health-sort"
+          :items="healthSortItems"
+          :label="$t('freeNode.sortLabel')"
+        />
+      </div>
       <v-alert
-        v-else-if="currentExitHidden"
+        v-if="!keptOutsideRows.length && currentExitHidden"
         type="warning"
         variant="tonal"
         density="compact"
@@ -729,7 +846,7 @@
         :text="$t('freeNode.currentExitNotInTable', { country: pool.selection?.country || '', ip: pool.selection?.ip || '' })"
       />
       <v-table
-        v-if="poolRows.length > 0"
+        v-if="displayRows.length > 0"
         density="compact"
       >
         <thead>
@@ -748,9 +865,13 @@
         </thead>
         <tbody>
           <tr
-            v-for="node in poolRows"
+            v-for="node in displayRows"
             :key="(node.id ?? node.hostname) + '|' + node.ip"
-            :class="{ 'current-row': isCurrentExit(node), 'bound-row': isBoundExit(node) }"
+            :class="{
+              'current-row': isCurrentExit(node),
+              'bound-row': isBoundExit(node),
+              'ready-row': normalizeHealth(node.health).state === 'ready',
+            }"
           >
             <td>{{ node.country_long }} ({{ node.country_short }})</td>
             <td>
@@ -828,12 +949,29 @@
                 />
                 {{ $t(healthDisplay(node.health).labelKey) }}
               </v-chip>
+              <v-chip
+                v-if="normalizeHealth(node.health).stale"
+                size="small"
+                variant="tonal"
+                color="warning"
+                class="ml-1"
+              >
+                {{ $t('freeNode.healthStale') }}
+              </v-chip>
               <div
                 v-if="normalizeHealth(node.health).state === 'ready' && (normalizeHealth(node.health).exitIp || normalizeHealth(node.health).latencyMs != null)"
                 class="text-caption text-medium-emphasis"
               >
                 {{ normalizeHealth(node.health).exitIp }}<template v-if="normalizeHealth(node.health).latencyMs != null">
                   · {{ normalizeHealth(node.health).latencyMs }} ms
+                </template>
+              </div>
+              <div
+                v-if="normalizeHealth(node.health).state === 'failed'"
+                class="text-caption text-error"
+              >
+                {{ $t(testCategoryDisplay(normalizeHealth(node.health)).labelKey) }}<template v-if="normalizeHealth(node.health).error">
+                  : {{ normalizeHealth(node.health).error }}
                 </template>
               </div>
               <div
@@ -884,16 +1022,28 @@
               </template>
             </td>
             <td>
-              <v-btn
-                size="small"
-                variant="tonal"
-                color="primary"
-                :loading="selectingNodeId !== '' && String(node.id ?? '') === selectingNodeId"
-                :disabled="poolBusy || node.id == null || (isCurrentExit(node) && pool.selection?.mode === 'manual')"
-                @click="setSelection('manual', node.id)"
-              >
-                {{ $t('freeNode.setAsExit') }}
-              </v-btn>
+              <div class="d-flex flex-wrap ga-1">
+                <v-btn
+                  size="small"
+                  variant="tonal"
+                  color="primary"
+                  :loading="selectingNodeId !== '' && String(node.id ?? '') === selectingNodeId"
+                  :disabled="poolBusy || node.id == null || (isCurrentExit(node) && pool.selection?.mode === 'manual')"
+                  @click="setSelection('manual', node.id)"
+                >
+                  {{ $t('freeNode.setAsExit') }}
+                </v-btn>
+                <v-btn
+                  size="small"
+                  variant="text"
+                  append-icon="mdi-speedometer"
+                  :loading="testingNodeKey === nodeKey(node)"
+                  :disabled="poolBusy || probe.running || testingNodeKey !== ''"
+                  @click="testNodeRow(node)"
+                >
+                  {{ $t('freeNode.testNodeRow') }}
+                </v-btn>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -902,7 +1052,9 @@
         v-else
         class="text-body-2 text-medium-emphasis"
       >
-        {{ allPoolRows.length && form.countries.length && !showAllCountries ? $t('freeNode.noNodesInCountries') : $t('noData') }}
+        {{ poolRows.length && healthFilter !== 'all'
+          ? $t('freeNode.noNodesInFilter')
+          : (allPoolRows.length && form.countries.length && !showAllCountries ? $t('freeNode.noNodesInCountries') : $t('noData')) }}
       </div>
     </v-card-text>
   </v-card>
@@ -921,6 +1073,19 @@ import {
   testCategoryDisplay,
   type NodeHealthRaw,
 } from '@/plugins/exitHealth'
+import {
+  countByHealth,
+  extractProbe,
+  filterByHealth,
+  probePercent,
+  sortByHealth,
+  IDLE_PROBE,
+  type HealthFilter,
+  type HealthSort,
+  type VpnGateProbe,
+  type VpnGateProbeRaw,
+} from '@/plugins/vpnGateProbe'
+import { normalizeLastSwitch, switchReasonLabelKey, type LastSwitchRaw } from '@/plugins/clientExitStatus'
 import { push } from 'notivue'
 
 type FreeNodeMode = '' | 'wg' | 'awg' | 'masque-h3' | 'masque-h2'
@@ -994,6 +1159,10 @@ interface VpnGateConfig {
   countries: string[]
   limit: number
   refresh_hours: number
+  // Scheduled batch probe interval in minutes (0 = off) and automatic
+  // same-country failover. Absent on older backends.
+  probe_interval_minutes?: number
+  auto_failover?: boolean
 }
 
 // One selected VPN Gate server. speed is in bits per second, ping in ms;
@@ -1010,6 +1179,10 @@ interface VpnGateSelection {
   // Health of the node serving as exit, when the backend reports it here
   // rather than only on the pool row.
   health?: NodeHealthRaw
+  // Most recent automatic same-country failover of the manual pick,
+  // and the fail-closed alert while it is dead but unreplaced.
+  last_switch?: LastSwitchRaw | null
+  alert?: string
 }
 
 interface VpnGateNode {
@@ -1052,6 +1225,9 @@ interface VpnGatePool {
   selection?: VpnGateSelection
   class_note: string
   last_test?: TestResult
+  // Batch probe summary: progress while running, plus the scheduled
+  // interval / failover setting. Absent on older backends.
+  probe?: VpnGateProbeRaw
 }
 
 const loading: Ref = inject('loading') ?? ref(false)
@@ -1076,11 +1252,26 @@ const freeBusy = computed((): boolean => switching.value || registering.value ||
 
 const pool = ref<VpnGatePool | null>(null)
 const poolTest = ref<TestResult | null>(null)
-const form = ref({ enabled: false, countries: [] as string[], limit: 10, refreshHours: 12 })
+const form = ref({
+  enabled: false,
+  countries: [] as string[],
+  limit: 10,
+  refreshHours: 12,
+  probeIntervalMinutes: 0,
+  // Automatic failover defaults on unless the backend says otherwise.
+  autoFailover: true,
+})
 const saving = ref(false)
 const refreshing = ref(false)
 const testingPool = ref(false)
-const testingNodes = ref(false)
+// Batch probe of every node in the selected countries, and the row
+// currently being real-tested on its own ('' = none).
+const probe = ref<VpnGateProbe>({ ...IDLE_PROBE })
+const startingProbe = ref(false)
+const cancellingProbe = ref(false)
+const testingNodeKey = ref('')
+const healthFilter = ref<HealthFilter>('all')
+const healthSort = ref<HealthSort>('readyFirst')
 const nodeTests = ref<Record<string, { ok: boolean, category?: string, exit_ip?: string, latency_ms?: number, delay_ms?: number, error?: string }>>({})
 const selectingExit = ref(false)
 const selectingNodeId = ref('')
@@ -1088,7 +1279,7 @@ const selectingNodeId = ref('')
 // (the operator still has to pick a row), so it is kept apart from
 // pool.selection.mode and re-synced whenever the pool is re-read.
 const selectionModeUi = ref<'auto' | 'manual'>('auto')
-const poolBusy = computed((): boolean => saving.value || refreshing.value || testingPool.value || testingNodes.value || selectingExit.value)
+const poolBusy = computed((): boolean => saving.value || refreshing.value || testingPool.value || startingProbe.value || selectingExit.value)
 // The row serving as exit right now: the backend marks it selected, and in
 // manual mode it is also the pinned node_id.
 const isCurrentExit = (node: VpnGateNode): boolean => {
@@ -1105,6 +1296,22 @@ const isCurrentExit = (node: VpnGateNode): boolean => {
 const boundExitValues = ref<Set<string>>(new Set())
 const isBoundExit = (node: VpnGateNode): boolean => boundExitValues.value.has(clientExitNodeValue(node))
 const isUsedExit = (node: VpnGateNode): boolean => isCurrentExit(node) || isBoundExit(node)
+// Manual-exit failover state, as selection.last_switch/alert report
+// it: the switch line mirrors the Clients page wording.
+const selectionLastSwitchText = computed((): string => {
+  const last = normalizeLastSwitch(pool.value?.selection?.last_switch)
+  if (!last) return ''
+  let text = i18n.global.t('freeNode.autoSwitched', {
+    from: last.fromLabel || '?',
+    to: last.toLabel || '?',
+  })
+  if (last.at != null) text += ` · ${new Date(last.at).toLocaleString()}`
+  if (last.reason) {
+    const key = switchReasonLabelKey(last.reason)
+    text += ` · ${key ? i18n.global.t(key) : last.reason}`
+  }
+  return text
+})
 const currentExitNode = computed((): VpnGateNode | null =>
   allPoolRows.value.find(isCurrentExit)
   ?? (pool.value?.selection?.health
@@ -1122,6 +1329,23 @@ const filteredPool = computed(() => showAllCountries.value
   ? { rows: allPoolRows.value, keptOutside: [] as VpnGateNode[] }
   : filterPoolNodes(allPoolRows.value, form.value.countries, isCurrentExit))
 const poolRows = computed((): VpnGateNode[] => filteredPool.value.rows)
+// Status filter + sort on top of the country filter. The current exit
+// stays pinned first whatever the sort, so its status is never buried;
+// usable nodes are highlighted and, with the default sort, on top.
+const healthCounts = computed(() => countByHealth(poolRows.value))
+const displayRows = computed((): VpnGateNode[] => {
+  const rows = sortByHealth(filterByHealth(poolRows.value, healthFilter.value), healthSort.value)
+  const current = rows.filter(isCurrentExit)
+  return current.length ? [...current, ...rows.filter(node => !isCurrentExit(node))] : rows
+})
+const healthSortItems = computed((): { title: string, value: HealthSort }[] => [
+  { title: i18n.global.t('freeNode.sortReadyFirst'), value: 'readyFirst' },
+  { title: i18n.global.t('freeNode.sortDefault'), value: 'default' },
+  { title: i18n.global.t('freeNode.sortLatency'), value: 'latency' },
+  { title: i18n.global.t('freeNode.sortLastCheck'), value: 'lastCheck' },
+])
+const probePercentValue = computed((): number => probePercent(probe.value))
+const nodeKey = (node: VpnGateNode): string => String(node.id ?? `${node.hostname}|${node.ip}`)
 const keptOutsideRows = computed((): VpnGateNode[] => filteredPool.value.keptOutside)
 const poolTotal = computed((): number => Math.max(pool.value?.total ?? 0, allPoolRows.value.length))
 // Picking countries again means "show me these": a leftover show-all from
@@ -1161,6 +1385,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   stopHealthPolling()
+  stopProbePolling()
 })
 
 // Which pool nodes clients are pinned to. Best-effort: a failure only
@@ -1194,12 +1419,23 @@ const applyPool = (data: VpnGatePool, syncForm: boolean) => {
   pool.value = data
   selectionModeUi.value = data.selection?.mode ?? 'auto'
   if (data.last_test) poolTest.value = data.last_test
+  const summary = extractProbe(data)
+  if (summary) {
+    probe.value = summary
+    if (summary.running) scheduleProbePolling()
+  }
   if (syncForm) {
     form.value = {
       enabled: data.config.enabled,
       countries: [...(data.config.countries ?? [])],
       limit: data.config.limit,
       refreshHours: data.config.refresh_hours,
+      // Config wins, then the probe summary, then the defaults
+      // (interval off, failover on).
+      probeIntervalMinutes: data.config.probe_interval_minutes
+        ?? summary?.intervalMinutes
+        ?? 0,
+      autoFailover: data.config.auto_failover ?? summary?.autoFailover ?? true,
     }
   }
 }
@@ -1227,6 +1463,7 @@ const loadAll = async () => {
   loadError.value = errors.join('; ')
   pageLoading.value = false
   loading.value = false
+  refreshProbeState()
 }
 
 // Switching or registering the free node changes whether the VPN Gate exit
@@ -1324,16 +1561,151 @@ const testFree = () => runTest('api/testFreeNode', testingFree, freeTest)
 // the UI shows a waiting state instead of an instant failure.
 const testPool = () => runTest('api/testVpnGate', testingPool, poolTest, 90000)
 
-// Per-node real dial: the table ping is the official list's value, so each
-// selected node is dialled through its own endpoint tag to see which ones
-// actually carry traffic through WARP.
-const testNodes = async () => {
+// Batch probe: the backend dials every node in the selected countries
+// in the background and records ready/failed per node, so the table
+// status can be read (and a node picked) without testing one by one.
+// Progress is polled while it runs; the pool is re-read alongside so
+// statuses fill in live, and once more when it finishes.
+const PROBE_POLL_MS = 2500
+let probePollTimer: ReturnType<typeof setTimeout> | null = null
+let probePollInFlight = false
+let probeWasRunning = false
+let probeCancelRequested = false
+const stopProbePolling = () => {
+  if (probePollTimer != null) {
+    clearTimeout(probePollTimer)
+    probePollTimer = null
+  }
+}
+const applyProbe = (next: VpnGateProbe) => {
+  const finished = probeWasRunning && !next.running
+  probe.value = next
+  probeWasRunning = next.running
+  if (next.running) {
+    scheduleProbePolling()
+  } else {
+    stopProbePolling()
+    if (finished) {
+      push.success({
+        title: i18n.global.t(
+          probeCancelRequested ? 'freeNode.probeCancelled' : 'freeNode.probeDone',
+          { done: next.done, total: next.total },
+        ),
+        duration: 5000,
+      })
+      probeCancelRequested = false
+      reloadPool()
+    }
+  }
+}
+const scheduleProbePolling = () => {
+  stopProbePolling()
+  if (!probe.value.running) return
+  probePollTimer = setTimeout(async () => {
+    probePollTimer = null
+    if (probePollInFlight) {
+      scheduleProbePolling()
+      return
+    }
+    probePollInFlight = true
+    const msg = await HttpUtils.get<unknown>('api/getVpnGateProbe')
+    const next = msg.success ? extractProbe(msg.obj) : null
+    if (next) {
+      // Re-read the pool too, so ready/failed statuses appear as the
+      // probe reaches each node instead of only at the end.
+      await reloadPool()
+      applyProbe(next)
+    } else {
+      // A failed poll (or an older backend without the endpoint) must
+      // not spin forever: keep the last known state and stop.
+      probeWasRunning = probe.value.running
+      if (msg.success) probe.value = { ...probe.value, running: false }
+    }
+    probePollInFlight = false
+  }, PROBE_POLL_MS)
+}
+// One read of the probe state, for page load: a scheduled probe may
+// already be running, and its progress belongs on screen.
+const refreshProbeState = async () => {
+  const msg = await HttpUtils.get<unknown>('api/getVpnGateProbe')
+  if (!msg.success) return
+  const next = extractProbe(msg.obj)
+  if (next) applyProbe(next)
+}
+const startProbe = async () => {
   actionError.value = ''
-  testingNodes.value = true
-  const msg = await HttpUtils.post<Array<{ tag: string, ok: boolean, category?: string, exit_ip?: string, latency_ms?: number, delay_ms?: number, error?: string }>>('api/testVpnGateNodes', {}, { timeout: 90000 })
-  testingNodes.value = false
+  startingProbe.value = true
+  // The countries in the form are what the button promises to test,
+  // saved or not; a backend that only probes its saved selection
+  // ignores the field.
+  const msg = await HttpUtils.post<unknown>('api/startVpnGateProbe', {
+    countries: form.value.countries.join(','),
+  })
+  startingProbe.value = false
+  if (msg.success) {
+    const next = extractProbe(msg.obj)
+    if (next) {
+      applyProbe(next)
+    } else {
+      // No summary in the reply: assume it started and let polling
+      // report the real progress.
+      applyProbe({ ...probe.value, running: true, done: 0, finishedAt: null })
+      refreshProbeState()
+    }
+  } else {
+    actionError.value = msg.msg
+  }
+}
+const cancelProbe = async () => {
+  actionError.value = ''
+  cancellingProbe.value = true
+  const msg = await HttpUtils.post<unknown>('api/cancelVpnGateProbe', {})
+  cancellingProbe.value = false
+  if (msg.success) {
+    probeCancelRequested = true
+    const next = extractProbe(msg.obj)
+    if (next) {
+      applyProbe(next)
+    } else {
+      refreshProbeState()
+    }
+  } else {
+    actionError.value = msg.msg
+  }
+}
+
+// Per-node real dial, kept as a row button: the table ping is the
+// official list's value, so a node is dialled through its own
+// endpoint tag to see whether it actually carries traffic through
+// WARP. The node is named in the request; a backend that only tests
+// the selected set answers for all of them and this row's result is
+// picked out — no result for the row means it is not active yet.
+const testNodeRow = async (node: VpnGateNode) => {
+  actionError.value = ''
+  testingNodeKey.value = nodeKey(node)
+  const msg = await HttpUtils.post<unknown>('api/testVpnGateNodes', {
+    node_id: node.id ?? '',
+    tag: node.tag ?? '',
+    hostname: node.hostname,
+    ip: node.ip,
+  }, { timeout: 90000 })
+  testingNodeKey.value = ''
   if (msg.success && msg.obj) {
-    nodeTests.value = Object.fromEntries(msg.obj.map((r) => [r.tag, r]))
+    const results = (Array.isArray(msg.obj) ? msg.obj : [msg.obj]) as Array<{
+      tag: string, ok: boolean, category?: string, exit_ip?: string,
+      latency_ms?: number, delay_ms?: number, error?: string,
+    }>
+    if (!Array.isArray(msg.obj) && results[0] && !results[0].tag && node.tag) {
+      results[0] = { ...results[0], tag: node.tag }
+    }
+    const mine = results.find(r => r.tag && r.tag === node.tag)
+    if (results.length && !mine) {
+      actionError.value = i18n.global.t('freeNode.testNodeUnavailable')
+    }
+    nodeTests.value = {
+      ...nodeTests.value,
+      ...Object.fromEntries(results.filter(r => r.tag).map(r => [r.tag, r])),
+    }
     reloadPool()
   } else {
     actionError.value = msg.msg
@@ -1351,14 +1723,21 @@ const saveConfig = async () => {
   const refreshHours = Number.isFinite(form.value.refreshHours) && form.value.refreshHours >= 0
     ? Math.floor(form.value.refreshHours)
     : pool.value.config.refresh_hours
+  const probeIntervalMinutes = Number.isFinite(form.value.probeIntervalMinutes)
+    && form.value.probeIntervalMinutes >= 0
+    ? Math.floor(form.value.probeIntervalMinutes)
+    : (pool.value.config.probe_interval_minutes ?? 0)
   form.value.limit = limit
   form.value.refreshHours = refreshHours
+  form.value.probeIntervalMinutes = probeIntervalMinutes
   saving.value = true
   const msg = await HttpUtils.post<VpnGatePool>('api/setVpnGateConfig', {
     enabled: form.value.enabled ? 'true' : 'false',
     countries: form.value.countries.join(','),
     limit,
     refresh_hours: refreshHours,
+    probe_interval_minutes: probeIntervalMinutes,
+    auto_failover: form.value.autoFailover ? 'true' : 'false',
   })
   saving.value = false
   if (msg.success && msg.obj) {
@@ -1531,5 +1910,17 @@ const classLabelKey = (nodeClass: NodeClass): string => {
 }
 .current-row.bound-row {
   background: rgba(var(--v-theme-primary), 0.16);
+}
+/* Usable nodes stand out so one can be picked straight from the
+   status column; the current/bound highlights win over it. */
+.ready-row {
+  background: rgba(var(--v-theme-success), 0.08);
+}
+.current-row.ready-row,
+.bound-row.ready-row {
+  background: rgba(var(--v-theme-primary), 0.12);
+}
+.health-sort {
+  max-width: 200px;
 }
 </style>

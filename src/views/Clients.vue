@@ -266,9 +266,18 @@
               location="top"
               :text="clientExitValue(item.name)"
             />
-            <span :class="{ 'text-error': clientExitOffline[item.name] }">{{ clientExitLabel(item.name) }}</span>
+            <span :class="{ 'text-error': clientExitOffline[item.name] || clientNoAvailable(item.name) }">{{ clientExitLabel(item.name) }}</span>
             <v-chip
-              v-if="clientExitOffline[item.name]"
+              v-if="clientNoAvailable(item.name)"
+              size="small"
+              variant="flat"
+              color="error"
+              class="ml-1"
+            >
+              {{ $t('freeNode.noAvailableExit') }}
+            </v-chip>
+            <v-chip
+              v-else-if="clientExitOffline[item.name]"
               size="small"
               variant="flat"
               color="error"
@@ -319,6 +328,18 @@
                 · {{ clientExitHealth(item.name)?.exitIp }}
               </template>
             </v-chip>
+            <div
+              v-if="clientCurrentLabel(item.name)"
+              class="text-caption text-medium-emphasis"
+            >
+              {{ $t('freeNode.currentExit') }}: {{ clientCurrentLabel(item.name) }}
+            </div>
+            <div
+              v-if="clientLastSwitchText(item.name)"
+              class="text-caption text-warning"
+            >
+              {{ clientLastSwitchText(item.name) }}
+            </div>
           </div>
         </template>
         <template #item.volume="{ item }">
@@ -502,6 +523,11 @@ import {
   type NodeHealth,
   type NodeHealthRaw,
 } from '@/plugins/exitHealth'
+import {
+  parseClientExitStatuses,
+  switchReasonLabelKey,
+  type ClientExitStatus,
+} from '@/plugins/clientExitStatus'
 import { i18n, locale } from '@/locales'
 import { useDisplay } from 'vuetify'
 import HttpUtils from '@/plugins/httputil'
@@ -591,6 +617,15 @@ interface ClientExitsReply {
   health?: Record<string, NodeHealthRaw>
   error?: Record<string, string> | string
   errors?: Record<string, string>
+  // Node actually serving each client and its last automatic
+  // failover, when the backend reports them (parallel maps keyed by
+  // client name, like exits/offline/health). Absent on older
+  // backends; parsed tolerantly by parseClientExitStatuses.
+  current?: Record<string, unknown>
+  last_switch?: Record<string, unknown>
+  // False when a pin names an object that is not there: that
+  // client's traffic is rejected until it appears.
+  exit_exists?: Record<string, boolean>
 }
 interface VpnGatePoolReply {
   nodes?: ExitPoolNode[]
@@ -601,6 +636,8 @@ const clientExitOffline = ref<Record<string, boolean>>({})
 const clientExitHealthRaw = ref<Record<string, NodeHealthRaw>>({})
 const clientExitErrors = ref<Record<string, string>>({})
 const clientExitsLoaded = ref(false)
+const clientExitStatuses = ref<Record<string, ClientExitStatus>>({})
+const clientExitExists = ref<Record<string, boolean>>({})
 const exitNodeCountries = ref<Record<string, string>>({})
 const exitNodeHealth = ref<Record<string, NodeHealthRaw | undefined>>({})
 
@@ -617,6 +654,8 @@ const loadClientExits = async () => {
       ...(typeof exitsMsg.obj.error === 'object' ? exitsMsg.obj.error : {}),
       ...(exitsMsg.obj.errors ?? {}),
     }
+    clientExitStatuses.value = parseClientExitStatuses(exitsMsg.obj)
+    clientExitExists.value = exitsMsg.obj.exit_exists ?? {}
     clientExitsLoaded.value = true
   }
   if (poolMsg.success && poolMsg.obj) {
@@ -669,11 +708,59 @@ const clientExitHealth = (name: string): NodeHealth | null => {
   const kind = parseClientExit(value).kind
   if (kind !== 'vpngate-node' && kind !== 'vpngate-group') return null
   return mergeClientExitHealth(
-    clientExitHealthRaw.value[name],
+    clientExitHealthRaw.value[name] ?? clientExitStatuses.value[name]?.current?.health,
     clientExitOffline.value[name],
     clientExitErrors.value[name],
     kind === 'vpngate-node' ? exitNodeHealth.value[value] : undefined,
   )
+}
+
+// No usable exit left for this client: the backend says so on the
+// current node, or the pin names something that does not exist.
+// Traffic is stopped (fail-closed), so this is a red alert, not a
+// quiet status.
+const clientNoAvailable = (name: string): boolean => {
+  if (!clientExitsLoaded.value) return false
+  const kind = parseClientExit(clientExitValue(name)).kind
+  if (kind !== 'vpngate-node' && kind !== 'vpngate-group') return false
+  return clientExitStatuses.value[name]?.current?.noAvailable === true
+    || clientExitExists.value[name] === false
+}
+
+// The node actually serving the client, shown when it is not already
+// the label (after an automatic failover it differs from the pin).
+const clientCurrentLabel = (name: string): string => {
+  const current = clientExitStatuses.value[name]?.current
+  if (!current?.label) return ''
+  const label = clientExitLabel(name)
+  if (current.ip && label.includes(current.ip)) return ''
+  return current.label === label ? '' : current.label
+}
+
+const formatSwitchTime = (value: string | number): string => {
+  const date = typeof value === 'number'
+    ? new Date(value < 1e12 ? value * 1000 : value)
+    : new Date(value)
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleString(locale)
+}
+
+// "已自动切换 原X → 现Y · 时间 · 原因", '' when never switched.
+const clientLastSwitchText = (name: string): string => {
+  const last = clientExitStatuses.value[name]?.lastSwitch
+  if (!last) return ''
+  const from = last.fromLabel || '?'
+  const to = last.toLabel
+    || clientExitStatuses.value[name]?.current?.label
+    || clientExitLabel(name)
+  let text = i18n.global.t('freeNode.autoSwitched', { from, to })
+  if (last.at != null) text += ` · ${formatSwitchTime(last.at)}`
+  if (last.reason) {
+    const key = switchReasonLabelKey(last.reason)
+    text += ` · ${key ? i18n.global.t(key) : last.reason}`
+  }
+  return text
 }
 
 // While any client's exit is still connecting, re-read the mapping and
@@ -689,9 +776,19 @@ const stopExitPolling = () => {
     exitPollTimer = null
   }
 }
+const anyVpnGateExit = computed((): boolean =>
+  Object.values(clientExits.value).some(value => {
+    const kind = parseClientExit(value).kind
+    return kind === 'vpngate-node' || kind === 'vpngate-group'
+  }))
 const scheduleExitPolling = () => {
   stopExitPolling()
-  if (!anyExitConnecting.value || document.visibilityState !== 'visible') return
+  if (document.visibilityState !== 'visible') return
+  // Fast while a tunnel is connecting; slow otherwise, but still
+  // polling while a VPN Gate exit is in use so an automatic
+  // failover (current node / last switch) appears on its own.
+  const delay = anyExitConnecting.value ? 5000 : (anyVpnGateExit.value ? 30000 : 0)
+  if (!delay) return
   exitPollTimer = setTimeout(async () => {
     exitPollTimer = null
     if (exitPollInFlight) {
@@ -702,10 +799,10 @@ const scheduleExitPolling = () => {
     await loadClientExits()
     exitPollInFlight = false
     scheduleExitPolling()
-  }, 5000)
+  }, delay)
 }
 const onExitVisibilityChange = () => scheduleExitPolling()
-watch(anyExitConnecting, scheduleExitPolling)
+watch([anyExitConnecting, anyVpnGateExit], scheduleExitPolling)
 onMounted(() => document.addEventListener('visibilitychange', onExitVisibilityChange))
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onExitVisibilityChange)

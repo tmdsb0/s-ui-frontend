@@ -21,6 +21,11 @@ export interface NodeHealthRaw {
   // Unix seconds or a date string, depending on the endpoint.
   last_check?: string | number | null
   error?: string
+  // Failure classification ('timeout' | 'auth_failed' | 'unreachable' |
+  // 'error'), when the backend classifies the last probe.
+  category?: string
+  // The last check is old enough that the state may no longer hold.
+  stale?: boolean
 }
 
 export interface NodeHealth {
@@ -29,6 +34,8 @@ export interface NodeHealth {
   latencyMs: number | null
   lastCheck: string | number | null
   error: string
+  category: string
+  stale: boolean
 }
 
 const UNKNOWN_HEALTH: NodeHealth = {
@@ -37,6 +44,8 @@ const UNKNOWN_HEALTH: NodeHealth = {
   latencyMs: null,
   lastCheck: null,
   error: '',
+  category: '',
+  stale: false,
 }
 
 export function normalizeHealthState(state: string | undefined | null): HealthState {
@@ -69,6 +78,8 @@ export function normalizeHealth(raw: NodeHealthRaw | undefined | null): NodeHeal
     // 0 / '' mean "never checked", not the epoch.
     lastCheck: lastCheck === 0 || lastCheck === '' ? null : (lastCheck ?? null),
     error: raw.error ?? '',
+    category: (raw.category ?? '').trim().toLowerCase(),
+    stale: raw.stale === true,
   }
 }
 
