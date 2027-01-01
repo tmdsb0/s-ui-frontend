@@ -300,10 +300,25 @@
                 class="mr-1"
               />
               {{ $t(healthDisplay(clientExitHealth(item.name)).labelKey) }}
-              <template v-if="clientExitHealth(item.name)?.exitIp">
+              <template v-if="clientConnecting(item.name)?.elapsedText">
+                · {{ $t('freeNode.healthConnectingElapsed', { duration: clientConnecting(item.name)?.elapsedText }) }}
+              </template>
+              <template v-else-if="clientExitHealth(item.name)?.exitIp">
                 · {{ clientExitHealth(item.name)?.exitIp }}
               </template>
             </v-chip>
+            <div
+              v-if="clientConnecting(item.name)"
+              class="text-caption text-warning"
+            >
+              {{ $t(clientConnecting(item.name)?.hintLabelKey ?? '', { duration: clientConnecting(item.name)?.remainingText }) }}
+            </div>
+            <div
+              v-if="clientNoAvailableReason(item.name)"
+              class="text-caption text-error"
+            >
+              {{ clientNoAvailableReason(item.name) }}
+            </div>
             <div
               v-if="clientExitHealthDetail(item.name)"
               class="text-caption"
@@ -510,6 +525,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { HumanReadable } from '@/plugins/utils'
 import { clientExitNodeValue, parseClientExit, type ExitPoolNode } from '@/plugins/exitSelection'
 import {
+  connectingDisplay,
   healthDetailDisplay,
   healthDisplay,
   mergeClientExitHealth,
@@ -709,9 +725,20 @@ const clientExitHealth = (name: string): NodeHealth | null => {
 }
 
 const clientExitHealthDetail = (name: string) => {
+  // The verbatim no-available reason line already says it; the short
+  // category detail would only repeat it underneath.
+  if (clientNoAvailableReason(name)) return null
   const detail = healthDetailDisplay(clientExitHealth(name))
   return detail && (detail.tone === 'muted' || detail.text) ? detail : null
 }
+
+// Tick driving the connecting elapsed / failover countdown text, so
+// "连接中" always shows how long it has waited and when the automatic
+// same-country switch is due instead of spinning with no information.
+// Runs at 1s only while some exit is connecting (see the watch below).
+const nowSeconds = ref(Math.floor(Date.now() / 1000))
+const clientConnecting = (name: string) =>
+  connectingDisplay(clientExitHealth(name), nowSeconds.value, locale)
 
 // No usable exit left for this client: the backend says so on the
 // current node, or the pin names something that does not exist.
@@ -723,6 +750,17 @@ const clientNoAvailable = (name: string): boolean => {
   if (kind !== 'vpngate-node' && kind !== 'vpngate-group') return false
   return clientExitStatuses.value[name]?.current?.noAvailable === true
     || clientExitExists.value[name] === false
+}
+
+// Why there is no usable same-country node, in the backend's own
+// words (current.alert / per-client error / health.error), shown
+// verbatim under the red label. '' when the backend gave no reason.
+const clientNoAvailableReason = (name: string): string => {
+  if (!clientNoAvailable(name)) return ''
+  return (clientExitStatuses.value[name]?.current?.alert
+    || clientExitErrors.value[name]
+    || clientExitHealth(name)?.error
+    || '').trim()
 }
 
 // The node actually serving the client, shown when it is not already
@@ -763,7 +801,11 @@ const clientLastSwitchText = (name: string): string => {
 
 // While any client's exit is still connecting, re-read the mapping and
 // pool health every few seconds (visible page only, one timer at a time)
-// so the column settles into ready/failed without a manual reload.
+// so the column settles into ready/failed without a manual reload. The
+// same re-read carries current/last_switch, so an automatic failover
+// (including the new node connecting again, and its switch record)
+// appears on its own; the slow poll below keeps that true after the
+// exit is ready again.
 const anyExitConnecting = computed((): boolean =>
   Object.keys(clientExits.value).some(name => clientExitHealth(name)?.state === 'connecting'))
 let exitPollTimer: ReturnType<typeof setTimeout> | null = null
@@ -801,10 +843,25 @@ const scheduleExitPolling = () => {
 }
 const onExitVisibilityChange = () => scheduleExitPolling()
 watch([anyExitConnecting, anyVpnGateExit], scheduleExitPolling)
+// 1s tick for the elapsed/countdown text while connecting; the 5s
+// poll above refreshes the underlying health (and any failover).
+let connectingTickTimer: ReturnType<typeof setInterval> | null = null
+watch(anyExitConnecting, (connecting) => {
+  if (connecting && connectingTickTimer == null) {
+    nowSeconds.value = Math.floor(Date.now() / 1000)
+    connectingTickTimer = setInterval(() => {
+      nowSeconds.value = Math.floor(Date.now() / 1000)
+    }, 1000)
+  } else if (!connecting && connectingTickTimer != null) {
+    clearInterval(connectingTickTimer)
+    connectingTickTimer = null
+  }
+}, { immediate: true })
 onMounted(() => document.addEventListener('visibilitychange', onExitVisibilityChange))
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onExitVisibilityChange)
   stopExitPolling()
+  if (connectingTickTimer != null) clearInterval(connectingTickTimer)
 })
 
 const itemPerPage = ref(localStorage.getItem('items-per-page') || '10')

@@ -456,10 +456,19 @@
             class="mr-1"
           />
           {{ $t(healthDisplay(currentExitNode.health).labelKey) }}
-          <template v-if="normalizeHealth(currentExitNode.health).exitIp">
+          <template v-if="nodeConnecting(currentExitNode.health)?.elapsedText">
+            · {{ $t('freeNode.healthConnectingElapsed', { duration: nodeConnecting(currentExitNode.health)?.elapsedText }) }}
+          </template>
+          <template v-else-if="normalizeHealth(currentExitNode.health).exitIp">
             · {{ normalizeHealth(currentExitNode.health).exitIp }}
           </template>
         </v-chip>
+        <span
+          v-if="currentExitNode && nodeConnecting(currentExitNode.health)"
+          class="text-caption text-warning"
+        >
+          {{ $t(nodeConnecting(currentExitNode.health)?.hintLabelKey ?? '', { duration: nodeConnecting(currentExitNode.health)?.remainingText }) }}
+        </span>
         <span
           v-if="currentExitNode && healthDetailDisplay(currentExitNode.health)?.pendingConfirm"
           class="text-caption text-medium-emphasis"
@@ -930,7 +939,16 @@
                   class="mr-1"
                 />
                 {{ $t(healthDisplay(node.health).labelKey) }}
+                <template v-if="nodeConnecting(node.health)?.elapsedText">
+                  · {{ $t('freeNode.healthConnectingElapsed', { duration: nodeConnecting(node.health)?.elapsedText }) }}
+                </template>
               </v-chip>
+              <div
+                v-if="nodeConnecting(node.health)"
+                class="text-caption text-warning"
+              >
+                {{ $t(nodeConnecting(node.health)?.hintLabelKey ?? '', { duration: nodeConnecting(node.health)?.remainingText }) }}
+              </div>
               <v-chip
                 v-if="normalizeHealth(node.health).stale && normalizeHealth(node.health).state !== 'ready'"
                 size="small"
@@ -1057,6 +1075,7 @@ import HttpUtils from '@/plugins/httputil'
 import { clientExitNodeValue, filterPoolNodes, parseClientExit } from '@/plugins/exitSelection'
 import {
   anyConnecting,
+  connectingDisplay,
   healthDetailDisplay,
   healthDisplay,
   normalizeHealth,
@@ -1338,6 +1357,14 @@ const healthSortItems = computed((): { title: string, value: HealthSort }[] => [
   { title: i18n.global.t('freeNode.sortLatency'), value: 'latency' },
   { title: i18n.global.t('freeNode.sortLastCheck'), value: 'lastCheck' },
 ])
+// Tick driving the connecting elapsed / failover countdown text in
+// the current-exit chip and the status column, so "连接中" always
+// shows how long it has waited and when the automatic same-country
+// switch is due. Runs at 1s only while a node is connecting (watch
+// next to the health polling below).
+const nowSeconds = ref(Math.floor(Date.now() / 1000))
+const nodeConnecting = (health: NodeHealthRaw | undefined) =>
+  connectingDisplay(health, nowSeconds.value, i18n.global.locale.value)
 const probePercentValue = computed((): number => probePercent(probe.value))
 const probeProgressValue = computed(() => probeProgress(probe.value))
 // Error text is shown short: a known failure is already named by its
@@ -1484,9 +1511,12 @@ const reloadPool = async () => {
 }
 
 // While a used node is still connecting, re-read the pool every few
-// seconds so "connecting" turns into "ready"/"failed" on its own. Only
-// while the page is visible and something is actually connecting; one
-// timer at a time, cleared on unmount.
+// seconds so "connecting" turns into "ready"/"failed" on its own. The
+// same re-read carries selection.last_switch/alert, so an automatic
+// failover past the deadline (and the replacement node connecting)
+// shows up without a manual reload. Only while the page is visible
+// and something is actually connecting; one timer at a time, cleared
+// on unmount.
 const HEALTH_POLL_MS = 5000
 let healthPollTimer: ReturnType<typeof setTimeout> | null = null
 let healthPollInFlight = false
@@ -1516,6 +1546,23 @@ const scheduleHealthPolling = () => {
 }
 const onVisibilityChange = () => scheduleHealthPolling()
 watch(hasConnecting, scheduleHealthPolling)
+// 1s tick for the elapsed/countdown text while connecting; the 5s
+// poll above refreshes the underlying health (and any failover).
+let connectingTickTimer: ReturnType<typeof setInterval> | null = null
+watch(hasConnecting, (connecting) => {
+  if (connecting && connectingTickTimer == null) {
+    nowSeconds.value = Math.floor(Date.now() / 1000)
+    connectingTickTimer = setInterval(() => {
+      nowSeconds.value = Math.floor(Date.now() / 1000)
+    }, 1000)
+  } else if (!connecting && connectingTickTimer != null) {
+    clearInterval(connectingTickTimer)
+    connectingTickTimer = null
+  }
+}, { immediate: true })
+onBeforeUnmount(() => {
+  if (connectingTickTimer != null) clearInterval(connectingTickTimer)
+})
 
 const onModeChange = async (value: unknown) => {
   if (typeof value !== 'string' || value === '') return
@@ -1802,9 +1849,13 @@ const setSelection = async (mode: 'auto' | 'manual', nodeId?: string | number) =
         message: reason || undefined,
       })
     } else {
+      const connecting = connectingDisplay(health, Math.floor(Date.now() / 1000), i18n.global.locale.value)
       push.warning({
         title: i18n.global.t('freeNode.selectionConnecting'),
         duration: 8000,
+        message: connecting
+          ? i18n.global.t(connecting.hintLabelKey, { duration: connecting.remainingText })
+          : undefined,
       })
     }
     scheduleHealthPolling()

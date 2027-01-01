@@ -85,6 +85,18 @@ describe('parseClientExitStatuses', () => {
     expect(statuses.alice.current?.noAvailable).toBe(false)
     expect(statuses.alice.lastSwitch?.toLabel).toBe('host 203.0.113.9')
     expect(statuses.bob.current?.noAvailable).toBe(true)
+    // The backend's reason is kept verbatim for the red label.
+    expect(statuses.bob.current?.alert).toBe('auto_failover is off; exit fails closed')
+    expect(statuses.alice.current?.alert).toBe('')
+  })
+
+  it('keeps the no-available reason from error / health.error too', () => {
+    expect(normalizeCurrent({ ip: '203.0.113.9', no_available: true, error: '同国无可用节点' })?.alert)
+      .toBe('同国无可用节点')
+    expect(normalizeCurrent({
+      ip: '203.0.113.9',
+      health: { state: 'failed', error: '握手超时，同国无可用节点' },
+    })?.alert).toBe('握手超时，同国无可用节点')
   })
 
   it('reads per-user object maps and lists', () => {

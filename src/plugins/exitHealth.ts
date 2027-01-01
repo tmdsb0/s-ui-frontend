@@ -16,6 +16,15 @@
 // never show a failure for a node that is still connecting or waiting
 // for its retry. Error text is shown short: known long English errors
 // map to the concise category label, anything else is truncated.
+//
+// A connecting node also carries `connecting_since` (when this attempt
+// started) and `failover_deadline` (when the backend will judge it dead
+// and auto-switch a bound client to a usable same-country node), both
+// unix seconds. The connecting display is built from those so the
+// spinner always says how long it has been waiting and when the
+// failover is due, instead of spinning with no information. Older
+// backends send neither: the elapsed time is then unknown and only the
+// generic "about 2 minutes" hint can be shown.
 
 export type HealthState = 'connecting' | 'ready' | 'failed' | 'unknown'
 
@@ -43,6 +52,11 @@ export interface NodeHealthRaw {
   pending_confirmation?: boolean | string
   needs_confirm?: boolean | string
   unconfirmed?: boolean | string
+  // Unix seconds: when the current connecting attempt started, and
+  // when it will be judged dead / auto-switched if still not ready.
+  // Numeric strings are accepted too (form-style backends).
+  connecting_since?: number | string | null
+  failover_deadline?: number | string | null
 }
 
 export interface NodeHealth {
@@ -54,6 +68,9 @@ export interface NodeHealth {
   category: string
   stale: boolean
   pendingConfirm: boolean
+  // Unix seconds, null when the backend did not report them.
+  connectingSince: number | null
+  failoverDeadline: number | null
 }
 
 const UNKNOWN_HEALTH: NodeHealth = {
@@ -65,6 +82,17 @@ const UNKNOWN_HEALTH: NodeHealth = {
   category: '',
   stale: false,
   pendingConfirm: false,
+  connectingSince: null,
+  failoverDeadline: null,
+}
+
+// Unix seconds from a number or numeric string; 0 / '' / garbage mean
+// "not reported". A millisecond value (>= 1e12) is scaled down, the
+// same convention last_check display already uses.
+function toUnixSeconds(value: number | string | null | undefined): number | null {
+  const n = typeof value === 'string' ? Number(value.trim()) : value
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return null
+  return Math.floor(n >= 1e12 ? n / 1000 : n)
 }
 
 function toFlag(value: boolean | string | undefined | null): boolean {
@@ -120,6 +148,8 @@ export function normalizeHealth(raw: NodeHealthRaw | undefined | null): NodeHeal
     stale: toFlag(raw.stale),
     pendingConfirm: toFlag(raw.pending_confirm ?? raw.pending_confirmation
       ?? raw.needs_confirm ?? raw.unconfirmed),
+    connectingSince: toUnixSeconds(raw.connecting_since),
+    failoverDeadline: toUnixSeconds(raw.failover_deadline),
   }
 }
 
@@ -139,14 +169,41 @@ export function mergeClientExitHealth(
   offlineError: string | undefined | null,
   poolNode: NodeHealthRaw | undefined | null,
 ): NodeHealth {
+  const pool = normalizeHealth(poolNode)
   if (explicit && normalizeHealthState(explicit.state) !== 'unknown') {
-    return normalizeHealth(explicit)
+    const merged = normalizeHealth(explicit)
+    // The per-client report wins on state, but a connecting attempt's
+    // timestamps may only be on the pool node (or vice versa): fill
+    // the gaps so the waiting display never loses them to the merge.
+    if (merged.connectingSince == null) merged.connectingSince = pool.connectingSince
+    if (merged.failoverDeadline == null) merged.failoverDeadline = pool.failoverDeadline
+    if (!merged.error) merged.error = pool.error
+    return merged
   }
   if (offline) {
-    return { ...UNKNOWN_HEALTH, state: 'failed', error: offlineError ?? '' }
+    return {
+      ...UNKNOWN_HEALTH,
+      state: 'failed',
+      error: offlineError || pool.error || normalizeHealth(explicit).error,
+    }
   }
-  if (explicit) return normalizeHealth(explicit)
-  return normalizeHealth(poolNode)
+  if (explicit) {
+    const merged = normalizeHealth(explicit)
+    // An explicit 'unknown' with a pool node that is connecting is the
+    // pool node's attempt: keep its state and timestamps rather than
+    // claiming nothing is happening.
+    if (pool.state === 'connecting') {
+      return {
+        ...pool,
+        connectingSince: merged.connectingSince ?? pool.connectingSince,
+        failoverDeadline: merged.failoverDeadline ?? pool.failoverDeadline,
+      }
+    }
+    if (merged.connectingSince == null) merged.connectingSince = pool.connectingSince
+    if (merged.failoverDeadline == null) merged.failoverDeadline = pool.failoverDeadline
+    return merged
+  }
+  return pool
 }
 
 // --- Failure categories and short error text ------------------------------
@@ -318,6 +375,77 @@ export function healthDetailDisplay(
     text: shortErrorDisplay(normalized.error).text,
     tone: category === 'timeout' ? 'warning' : 'error',
     pendingConfirm: false,
+  }
+}
+
+// --- Connecting wait display ---------------------------------------------
+//
+// One shape for every surface that shows a connecting exit (client edit
+// dialog, client list chip, free-node status column): how long it has
+// been waiting, and when the backend will judge it dead and
+// auto-switch to a usable same-country node. `nowSeconds` is passed in
+// so callers drive it from a 1s tick and tests stay deterministic.
+
+// "45秒" / "1分5秒" / "1小时2分" for Chinese locales, "45s" / "1m 5s" /
+// "1h 2m" otherwise. Negative / non-finite input clamps to 0.
+export function formatDurationSeconds(seconds: number, locale?: string | null): string {
+  const total = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0
+  const zh = (locale ?? '').toLowerCase().startsWith('zh')
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hours > 0) return zh ? `${hours}小时${minutes}分` : `${hours}h ${minutes}m`
+  if (minutes > 0) return zh ? `${minutes}分${secs}秒` : `${minutes}m ${secs}s`
+  return zh ? `${secs}秒` : `${secs}s`
+}
+
+export interface ConnectingDisplay {
+  // Seconds since connecting_since, null when the backend did not
+  // report it (older backend): no elapsed claim is made then.
+  elapsedSeconds: number | null
+  elapsedText: string
+  // Seconds until failover_deadline, null when not reported. Clamped
+  // at 0; `overdue` says the deadline has already passed and the
+  // switch / next status refresh is what is being waited on now.
+  remainingSeconds: number | null
+  remainingText: string
+  overdue: boolean
+  // i18n key for the hint line, with {duration} = remainingText when
+  // the countdown wording is used.
+  hintLabelKey: string
+}
+
+// Null unless the node is connecting. With a deadline the hint counts
+// down to the expected judge-dead / auto-switch moment; past it, the
+// hint says so instead of counting negative; without one it falls
+// back to the generic about-2-minutes wording.
+export function connectingDisplay(
+  health: NodeHealthRaw | NodeHealth | undefined | null,
+  nowSeconds: number,
+  locale?: string | null,
+): ConnectingDisplay | null {
+  const normalized = asHealth(health)
+  if (normalized.state !== 'connecting') return null
+  const now = Number.isFinite(nowSeconds) ? nowSeconds : Date.now() / 1000
+  const elapsedSeconds = normalized.connectingSince == null
+    ? null
+    : Math.max(0, Math.floor(now - normalized.connectingSince))
+  const remainingRaw = normalized.failoverDeadline == null
+    ? null
+    : Math.floor(normalized.failoverDeadline - now)
+  const overdue = remainingRaw != null && remainingRaw <= 0
+  const remainingSeconds = remainingRaw == null ? null : Math.max(0, remainingRaw)
+  return {
+    elapsedSeconds,
+    elapsedText: elapsedSeconds == null ? '' : formatDurationSeconds(elapsedSeconds, locale),
+    remainingSeconds,
+    remainingText: remainingSeconds == null ? '' : formatDurationSeconds(remainingSeconds, locale),
+    overdue,
+    hintLabelKey: remainingRaw == null
+      ? 'freeNode.healthConnectingFailoverHint'
+      : overdue
+        ? 'freeNode.healthConnectingFailoverDue'
+        : 'freeNode.healthConnectingFailoverIn',
   }
 }
 

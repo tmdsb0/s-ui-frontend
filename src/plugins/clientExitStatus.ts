@@ -31,6 +31,9 @@ export interface ClientExitCurrentRaw extends ExitNodeRefRaw {
   // not be replaced (fail-closed).
   node_id?: string
   alert?: string
+  // Reason the exit is unusable, when the backend names it here
+  // instead of (or besides) alert / health.error.
+  error?: string
   health?: NodeHealthRaw
   state?: string
   offline?: boolean
@@ -54,6 +57,10 @@ export interface ClientExitCurrent {
   // True only when the backend says no usable node is left (or the
   // serving node is offline/failed): traffic is stopped, fail-closed.
   noAvailable: boolean
+  // The backend's own reason for the no-available state (alert /
+  // error / health.error), '' when it gave none. Shown verbatim next
+  // to the red label so "no usable exit" always says why.
+  alert: string
 }
 
 export interface LastSwitch {
@@ -91,7 +98,7 @@ export function normalizeCurrent(raw: ClientExitCurrentRaw | string | null | und
   if (typeof raw === 'string') {
     const label = nodeRefLabel(raw)
     return label
-      ? { label, country: '', ip: '', noAvailable: false }
+      ? { label, country: '', ip: '', noAvailable: false, alert: '' }
       : null
   }
   if (typeof raw !== 'object') return null
@@ -105,7 +112,9 @@ export function normalizeCurrent(raw: ClientExitCurrentRaw | string | null | und
     || !!(raw.alert && raw.alert.trim())
   const label = nodeRefLabel(raw) || nodeRefLabel(raw.node_id)
   if (!label && !noAvailable) return null
-  return { label, country, ip, health: raw.health, noAvailable }
+  const alert = (raw.alert ?? '').trim() || (raw.error ?? '').trim()
+    || (raw.health?.error ?? '').trim()
+  return { label, country, ip, health: raw.health, noAvailable, alert }
 }
 
 export function normalizeLastSwitch(raw: LastSwitchRaw | null | undefined): LastSwitch | null {

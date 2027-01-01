@@ -480,6 +480,7 @@ import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
 import { buildExitNodeItems, clientExitNodeValue, parseClientExit, type ExitNodeItem, type ExitPoolNode } from '@/plugins/exitSelection'
 import {
+  connectingDisplay,
   healthDetailDisplay,
   healthDisplay,
   mergeClientExitHealth,
@@ -571,6 +572,17 @@ export default {
       exitNodeHealth: {} as Record<string, NodeHealthRaw | undefined>,
       exitHealthRaw: undefined as NodeHealthRaw | undefined,
       exitHealthError: '',
+      // Client name the stored exit mapping was loaded under (a rename
+      // typed in the form does not move the mapping until save), for
+      // the connecting-health poll below.
+      exitClientName: '',
+      // Tick driving the connecting elapsed / failover countdown text
+      // while the dialog is open, plus the 5s health poll that lets a
+      // connecting exit settle (or auto-switch) without reopening.
+      exitNowSeconds: Math.floor(Date.now() / 1000),
+      exitTickTimer: null as ReturnType<typeof setInterval> | null,
+      exitHealthPollTimer: null as ReturnType<typeof setTimeout> | null,
+      exitHealthPollInFlight: false,
       // Id of a just-created client, once the save lands. If setting the
       // exit then fails and the dialog stays open, a retry must edit that
       // client instead of creating a second one.
@@ -682,6 +694,17 @@ export default {
       if (health.state === 'ready') {
         if (health.exitIp) detail = `${label} · ${health.exitIp}`
         if (hint?.pendingConfirm) detail = `${detail} (${this.$t(hint.labelKey)})`
+      } else if (health.state === 'connecting') {
+        // Never a bare spinner: how long it has waited, and when the
+        // automatic same-country switch is due (or the generic
+        // about-2-minutes hint when no deadline was reported).
+        const connecting = connectingDisplay(health, this.exitNowSeconds, locale)
+        if (connecting?.elapsedText) {
+          detail = `${label} · ${this.$t('freeNode.healthConnectingElapsed', { duration: connecting.elapsedText })}`
+        }
+        if (connecting) {
+          detail = `${detail} (${this.$t(connecting.hintLabelKey, { duration: connecting.remainingText })})`
+        }
       } else if (health.state === 'failed' && hint?.text) {
         detail = `${label}: ${hint.text}`
       }
@@ -694,7 +717,11 @@ export default {
     exitOfflineText(): string {
       const parsed = parseClientExit(this.exitValue)
       const node = parsed.kind === 'vpngate-node' ? `${parsed.hostname} ${parsed.ip}` : this.exitValue
-      return this.$t('freeNode.clientExitOffline', { node })
+      const text = this.$t('freeNode.clientExitOffline', { node })
+      // The backend's own reason (e.g. no usable same-country node),
+      // verbatim when it gave one.
+      const reason = (this.exitHealthError || this.exitHealth?.error || '').trim()
+      return reason ? `${text} ${reason}` : text
     },
     percent() :number { return this.client.volume>0 ? Math.round((this.client.up + this.client.down) *100 / this.client.volume) : 0 },
     percentColor() :string { return (this.client.up+this.client.down) >= this.client.volume ? 'error' : this.percent>90 ? 'warning' : 'success' },
@@ -702,9 +729,20 @@ export default {
   watch: {
     visible(newValue) {
       if (newValue) {
+        this.startExitTick()
         this.updateData(this.$props.id)
+      } else {
+        this.stopExitTimers()
       }
     },
+    // Picking a different (connecting) node starts the health poll
+    // for it; picking a ready/non-VPN-Gate exit stops it.
+    exitValue() {
+      this.scheduleExitHealthPolling()
+    },
+  },
+  beforeUnmount() {
+    this.stopExitTimers()
   },
   methods: {
     async updateData(id: number, loadExit = true) {
@@ -718,6 +756,7 @@ export default {
       this.exitNodeHealth = {}
       this.exitHealthRaw = undefined
       this.exitHealthError = ''
+      this.exitClientName = ''
       this.savedId = 0
       if (id > 0) {
         this.loading = true
@@ -743,11 +782,14 @@ export default {
         if (id > 0) await this.loadClientExit(this.client.name, seq)
         if (seq === this.exitLoadSeq) await this.loadExitNodes(seq)
         if (seq === this.exitLoadSeq) this.exitLoadPending = false
+        // A connecting exit keeps refreshing while the dialog is open.
+        if (seq === this.exitLoadSeq) this.scheduleExitHealthPolling()
       }
     },
     // Backfill the exit dropdown from the stored mapping; no mapping (or
     // an empty exit) means the client follows its inbound's exit.
     async loadClientExit(name: string, seq: number) {
+      this.exitClientName = name
       const msg = await HttpUtils.get<ClientExitsReply>('api/getClientExits')
       if (seq !== this.exitLoadSeq) return
       if (!msg.success || !msg.obj) {
@@ -784,7 +826,76 @@ export default {
         health: (node) => this.$t(healthDisplay(node.health).labelKey),
       })
     },
+    startExitTick() {
+      this.exitNowSeconds = Math.floor(Date.now() / 1000)
+      if (this.exitTickTimer == null) {
+        this.exitTickTimer = setInterval(() => {
+          this.exitNowSeconds = Math.floor(Date.now() / 1000)
+        }, 1000)
+      }
+    },
+    stopExitTimers() {
+      if (this.exitTickTimer != null) {
+        clearInterval(this.exitTickTimer)
+        this.exitTickTimer = null
+      }
+      if (this.exitHealthPollTimer != null) {
+        clearTimeout(this.exitHealthPollTimer)
+        this.exitHealthPollTimer = null
+      }
+    },
+    // While the chosen exit is connecting, re-read its health every
+    // 5s (dialog open only, one timer at a time) so it settles into
+    // ready/failed — or the automatic same-country switch lands —
+    // without reopening the dialog. The dropdown choice itself is
+    // never touched by a poll.
+    scheduleExitHealthPolling() {
+      if (this.exitHealthPollTimer != null) {
+        clearTimeout(this.exitHealthPollTimer)
+        this.exitHealthPollTimer = null
+      }
+      if (!this.$props.visible || this.exitHealth?.state !== 'connecting') return
+      const seq = this.exitLoadSeq
+      this.exitHealthPollTimer = setTimeout(async () => {
+        this.exitHealthPollTimer = null
+        if (this.exitHealthPollInFlight) {
+          this.scheduleExitHealthPolling()
+          return
+        }
+        this.exitHealthPollInFlight = true
+        await this.refreshExitHealth(seq)
+        this.exitHealthPollInFlight = false
+        if (seq === this.exitLoadSeq) this.scheduleExitHealthPolling()
+      }, 5000)
+    },
+    async refreshExitHealth(seq: number) {
+      const name = this.exitClientName
+      const [exitMsg, poolMsg] = await Promise.all([
+        name
+          ? HttpUtils.get<ClientExitsReply>('api/getClientExits')
+          : Promise.resolve(null),
+        HttpUtils.get<VpnGatePoolReply>('api/getVpnGatePool'),
+      ])
+      if (seq !== this.exitLoadSeq || !this.$props.visible) return
+      // A failed poll keeps the last known state (and does not mark
+      // the exit load failed: saving must stay possible).
+      if (exitMsg?.success && exitMsg.obj && name) {
+        this.exitHealthRaw = exitMsg.obj.health?.[name]
+        this.exitHealthError = (typeof exitMsg.obj.error === 'object' ? exitMsg.obj.error?.[name] : undefined)
+          ?? exitMsg.obj.errors?.[name] ?? ''
+        this.exitOfflineValue = exitMsg.obj.offline?.[name] === true
+          ? (exitMsg.obj.exits?.[name] ?? '')
+          : ''
+      }
+      if (poolMsg.success && poolMsg.obj) {
+        const nodes = poolMsg.obj.nodes?.length ? poolMsg.obj.nodes : (poolMsg.obj.selected ?? [])
+        this.exitNodeHealth = Object.fromEntries(
+          nodes.filter(n => n.hostname && n.ip).map(n => [clientExitNodeValue(n), n.health]),
+        )
+      }
+    },
     closeModal() {
+      this.stopExitTimers()
       this.updateData(0, false) // reset
       this.$emit('close')
     },
@@ -857,9 +968,13 @@ export default {
             )
             const notice = setExitNotice(health)
             if (notice === 'connecting') {
+              const connecting = connectingDisplay(health, Math.floor(Date.now() / 1000), locale)
               push.warning({
                 title: this.$t('freeNode.selectionConnecting'),
                 duration: 8000,
+                message: connecting
+                  ? this.$t(connecting.hintLabelKey, { duration: connecting.remainingText })
+                  : undefined,
               })
             } else if (notice === 'failed') {
               push.error({

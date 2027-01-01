@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   anyConnecting,
+  connectingDisplay,
+  formatDurationSeconds,
   healthDetailDisplay,
   healthDisplay,
   healthPendingConfirm,
@@ -15,7 +17,7 @@ import {
 describe('normalizeHealth', () => {
   it('passes a ready node through with exit ip and latency', () => {
     expect(normalizeHealth({ state: 'ready', exit_ip: '203.0.113.9', latency_ms: 123, last_check: 1700000000 }))
-      .toEqual({ state: 'ready', exitIp: '203.0.113.9', latencyMs: 123, lastCheck: 1700000000, error: '', category: '', stale: false, pendingConfirm: false })
+      .toEqual({ state: 'ready', exitIp: '203.0.113.9', latencyMs: 123, lastCheck: 1700000000, error: '', category: '', stale: false, pendingConfirm: false, connectingSince: null, failoverDeadline: null })
   })
 
   it('degrades missing health (older backend) to unknown, never ready', () => {
@@ -27,7 +29,7 @@ describe('normalizeHealth', () => {
 
   it('accepts delay_ms as the latency and treats last_check 0 as never', () => {
     const health = normalizeHealth({ state: 'connecting', delay_ms: 45, last_check: 0 })
-    expect(health).toEqual({ state: 'connecting', exitIp: '', latencyMs: 45, lastCheck: null, error: '', category: '', stale: false, pendingConfirm: false })
+    expect(health).toEqual({ state: 'connecting', exitIp: '', latencyMs: 45, lastCheck: null, error: '', category: '', stale: false, pendingConfirm: false, connectingSince: null, failoverDeadline: null })
   })
 
   it('keeps the failure category and stale flag', () => {
@@ -40,6 +42,98 @@ describe('normalizeHealth', () => {
 
   it('keeps the failure reason', () => {
     expect(normalizeHealth({ state: 'failed', error: 'handshake timeout' }).error).toBe('handshake timeout')
+  })
+
+  it('keeps connecting_since / failover_deadline as unix seconds', () => {
+    const health = normalizeHealth({
+      state: 'connecting', connecting_since: 1700000000, failover_deadline: 1700000120,
+    })
+    expect(health).toMatchObject({ connectingSince: 1700000000, failoverDeadline: 1700000120 })
+    // Numeric strings and millisecond values are tolerated; 0/garbage
+    // mean not reported.
+    expect(normalizeHealth({ state: 'connecting', connecting_since: '1700000000' }).connectingSince)
+      .toBe(1700000000)
+    expect(normalizeHealth({ state: 'connecting', failover_deadline: 1700000120000 }).failoverDeadline)
+      .toBe(1700000120)
+    expect(normalizeHealth({ state: 'connecting', connecting_since: 0, failover_deadline: 'soon' }))
+      .toMatchObject({ connectingSince: null, failoverDeadline: null })
+  })
+})
+
+describe('formatDurationSeconds', () => {
+  it('formats seconds, minutes and hours in Chinese', () => {
+    expect(formatDurationSeconds(0, 'zh-cn')).toBe('0秒')
+    expect(formatDurationSeconds(45, 'zh-cn')).toBe('45秒')
+    expect(formatDurationSeconds(65, 'zh-cn')).toBe('1分5秒')
+    expect(formatDurationSeconds(120, 'zhHans')).toBe('2分0秒')
+    expect(formatDurationSeconds(3725, 'zh-cn')).toBe('1小时2分')
+  })
+
+  it('formats in English for other locales and clamps bad input', () => {
+    expect(formatDurationSeconds(45, 'en')).toBe('45s')
+    expect(formatDurationSeconds(65, 'en')).toBe('1m 5s')
+    expect(formatDurationSeconds(3725)).toBe('1h 2m')
+    expect(formatDurationSeconds(-30, 'zh-cn')).toBe('0秒')
+    expect(formatDurationSeconds(Number.NaN, 'en')).toBe('0s')
+    expect(formatDurationSeconds(45.9, 'en')).toBe('45s')
+  })
+})
+
+describe('connectingDisplay', () => {
+  const since = 1700000000
+  const deadline = since + 120
+
+  it('shows elapsed wait and the failover countdown', () => {
+    const display = connectingDisplay(
+      { state: 'connecting', connecting_since: since, failover_deadline: deadline },
+      since + 45,
+      'zh-cn',
+    )
+    expect(display).toMatchObject({
+      elapsedSeconds: 45,
+      elapsedText: '45秒',
+      remainingSeconds: 75,
+      remainingText: '1分15秒',
+      overdue: false,
+      hintLabelKey: 'freeNode.healthConnectingFailoverIn',
+    })
+  })
+
+  it('past the deadline it says the switch is due, never negative', () => {
+    const display = connectingDisplay(
+      { state: 'connecting', connecting_since: since, failover_deadline: deadline },
+      deadline + 30,
+      'en',
+    )
+    expect(display).toMatchObject({
+      elapsedSeconds: 150,
+      elapsedText: '2m 30s',
+      remainingSeconds: 0,
+      overdue: true,
+      hintLabelKey: 'freeNode.healthConnectingFailoverDue',
+    })
+  })
+
+  it('without timestamps (older backend) only the generic hint shows', () => {
+    const display = connectingDisplay({ state: 'connecting' }, since, 'zh-cn')
+    expect(display).toMatchObject({
+      elapsedSeconds: null,
+      elapsedText: '',
+      remainingSeconds: null,
+      overdue: false,
+      hintLabelKey: 'freeNode.healthConnectingFailoverHint',
+    })
+    // A deadline without a start still counts down.
+    expect(connectingDisplay({ state: 'connecting', failover_deadline: deadline }, since, 'en'))
+      .toMatchObject({ elapsedSeconds: null, remainingSeconds: 120, remainingText: '2m 0s' })
+  })
+
+  it('is null for non-connecting states and clamps clock skew', () => {
+    expect(connectingDisplay({ state: 'ready', connecting_since: since }, since + 10)).toBeNull()
+    expect(connectingDisplay({ state: 'failed' }, since)).toBeNull()
+    expect(connectingDisplay(undefined, since)).toBeNull()
+    expect(connectingDisplay({ state: 'connecting', connecting_since: since }, since - 5, 'en'))
+      .toMatchObject({ elapsedSeconds: 0, elapsedText: '0s' })
   })
 })
 
@@ -65,6 +159,24 @@ describe('mergeClientExitHealth', () => {
   it('turns offline + error into failed with the reason', () => {
     const health = mergeClientExitHealth(undefined, true, 'node left the pool', { state: 'ready' })
     expect(health).toMatchObject({ state: 'failed', error: 'node left the pool' })
+  })
+
+  it('fills connecting timestamps from whichever source reported them', () => {
+    const fromPool = mergeClientExitHealth(
+      { state: 'connecting' }, false, '',
+      { state: 'connecting', connecting_since: 1700000000, failover_deadline: 1700000120 },
+    )
+    expect(fromPool).toMatchObject({ connectingSince: 1700000000, failoverDeadline: 1700000120 })
+    const fromExplicit = mergeClientExitHealth(
+      { state: 'connecting', connecting_since: 1700000010 }, false, '',
+      { state: 'connecting', connecting_since: 1700000000, failover_deadline: 1700000120 },
+    )
+    expect(fromExplicit).toMatchObject({ connectingSince: 1700000010, failoverDeadline: 1700000120 })
+    // Explicit unknown does not hide a pool node that is connecting.
+    expect(mergeClientExitHealth(
+      { state: 'unknown' }, false, '',
+      { state: 'connecting', connecting_since: 1700000000 },
+    )).toMatchObject({ state: 'connecting', connectingSince: 1700000000 })
   })
 
   it('falls back to the pool node health, then to unknown', () => {
