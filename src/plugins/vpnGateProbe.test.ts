@@ -6,6 +6,7 @@ import {
   healthBucket,
   normalizeProbe,
   probePercent,
+  probeProgress,
   sortByHealth,
 } from './vpnGateProbe'
 
@@ -15,7 +16,8 @@ describe('normalizeProbe', () => {
       running: true, total: 40, done: 17, started_at: 1700000000,
       interval_minutes: 30, auto_failover: false, truncated: true,
     })).toEqual({
-      running: true, total: 40, done: 17, startedAt: 1700000000,
+      running: true, total: 40, done: 17, phase: 'probing', retryDone: 0, retryTotal: 0,
+      startedAt: 1700000000,
       finishedAt: null, intervalMinutes: 30, autoFailover: false, truncated: true,
     })
   })
@@ -36,6 +38,45 @@ describe('normalizeProbe', () => {
     expect(probe.startedAt).toBeNull()
     expect(probe.finishedAt).toBeNull()
     expect(probe.intervalMinutes).toBe(15)
+  })
+})
+
+describe('probe phase and retry progress', () => {
+  it('defaults to the batch phase without a phase field (older backend)', () => {
+    const probe = normalizeProbe({ running: true, total: 40, done: 17 })
+    expect(probe.phase).toBe('probing')
+    expect(probeProgress(probe)).toEqual({
+      phase: 'probing', labelKey: 'freeNode.probeRunning', done: 17, total: 40,
+    })
+  })
+
+  it('shows the retry phase with its own counters', () => {
+    const probe = normalizeProbe({
+      running: true, total: 40, done: 40, phase: 'retrying', retry_done: 3, retry_total: 9,
+    })
+    expect(probe).toMatchObject({ phase: 'retrying', retryDone: 3, retryTotal: 9 })
+    expect(probeProgress(probe)).toEqual({
+      phase: 'retrying', labelKey: 'freeNode.probeRetrying', done: 3, total: 9,
+    })
+    expect(probePercent(probe)).toBe(33)
+  })
+
+  it('falls back to done/total in the retry phase without retry counters', () => {
+    const probe = normalizeProbe({ running: true, total: 9, done: 3, phase: 'retrying' })
+    expect(probeProgress(probe)).toEqual({
+      phase: 'retrying', labelKey: 'freeNode.probeRetrying', done: 3, total: 9,
+    })
+  })
+
+  it('accepts phase/counter aliases and clamps retryDone to retryTotal', () => {
+    const probe = normalizeProbe({
+      running: 'true', total: '40', done: '40', phase: 'rechecking',
+      recheck_done: '99', recheck_total: '9',
+    })
+    expect(probe).toMatchObject({ phase: 'retrying', retryDone: 9, retryTotal: 9 })
+    expect(normalizeProbe({ phase: 'probing', retry: { done: 1, total: 4 } }))
+      .toMatchObject({ phase: 'probing', retryDone: 1, retryTotal: 4 })
+    expect(normalizeProbe({ phase: 'something-new' }).phase).toBe('probing')
   })
 })
 

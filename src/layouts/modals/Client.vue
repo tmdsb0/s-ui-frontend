@@ -480,9 +480,11 @@ import Data from '@/store/modules/data'
 import HttpUtils from '@/plugins/httputil'
 import { buildExitNodeItems, clientExitNodeValue, parseClientExit, type ExitNodeItem, type ExitPoolNode } from '@/plugins/exitSelection'
 import {
+  healthDetailDisplay,
   healthDisplay,
   mergeClientExitHealth,
   setExitNotice,
+  shortErrorDisplay,
   type NodeHealth,
   type NodeHealthRaw,
 } from '@/plugins/exitHealth'
@@ -671,11 +673,18 @@ export default {
       if (!health) return null
       const display = healthDisplay(health)
       const label = this.$t(display.labelKey)
-      const detail = health.state === 'ready' && health.exitIp
-        ? `${label} · ${health.exitIp}`
-        : health.error
-          ? `${label}: ${health.error}`
-          : label
+      // A ready node with a pending-confirmation hint stays a success
+      // notice with the hint as a muted suffix; connecting/untested
+      // nodes never show the attached error as a failure; a failed node
+      // appends only the short unmapped reason, if any.
+      const hint = healthDetailDisplay(health)
+      let detail = label
+      if (health.state === 'ready') {
+        if (health.exitIp) detail = `${label} · ${health.exitIp}`
+        if (hint?.pendingConfirm) detail = `${detail} (${this.$t(hint.labelKey)})`
+      } else if (health.state === 'failed' && hint?.text) {
+        detail = `${label}: ${hint.text}`
+      }
       return {
         type: health.state === 'ready' ? 'success' : health.state === 'failed' ? 'error' : 'warning',
         text: detail,
@@ -856,7 +865,10 @@ export default {
               push.error({
                 title: this.$t('freeNode.selectionFailed'),
                 duration: 8000,
-                message: health.error || undefined,
+                message: shortErrorDisplay(health.error).text
+                  || (shortErrorDisplay(health.error).labelKey
+                    ? this.$t(shortErrorDisplay(health.error).labelKey as string)
+                    : undefined),
               })
             }
           }

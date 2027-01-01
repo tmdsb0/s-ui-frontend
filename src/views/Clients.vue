@@ -285,30 +285,6 @@
             >
               {{ $t('freeNode.exitOffline') }}
             </v-chip>
-            <v-tooltip
-              v-else-if="clientExitHealth(item.name)?.error"
-              location="top"
-              :text="clientExitHealth(item.name)?.error"
-            >
-              <template #activator="{ props }">
-                <v-chip
-                  v-bind="props"
-                  size="small"
-                  variant="flat"
-                  :color="healthDisplay(clientExitHealth(item.name)).color"
-                  class="ml-1"
-                >
-                  <v-progress-circular
-                    v-if="healthDisplay(clientExitHealth(item.name)).spinning"
-                    indeterminate
-                    size="12"
-                    width="2"
-                    class="mr-1"
-                  />
-                  {{ $t(healthDisplay(clientExitHealth(item.name)).labelKey) }}
-                </v-chip>
-              </template>
-            </v-tooltip>
             <v-chip
               v-else-if="clientExitHealth(item.name)"
               size="small"
@@ -328,6 +304,22 @@
                 · {{ clientExitHealth(item.name)?.exitIp }}
               </template>
             </v-chip>
+            <div
+              v-if="clientExitHealthDetail(item.name)"
+              class="text-caption"
+              :class="{
+                'text-medium-emphasis': clientExitHealthDetail(item.name)?.tone === 'muted',
+                'text-warning': clientExitHealthDetail(item.name)?.tone === 'warning',
+                'text-error': clientExitHealthDetail(item.name)?.tone === 'error',
+              }"
+            >
+              <template v-if="clientExitHealthDetail(item.name)?.tone === 'muted'">
+                {{ $t(clientExitHealthDetail(item.name)?.labelKey ?? '') }}
+              </template>
+              <template v-else>
+                {{ clientExitHealthDetail(item.name)?.text }}
+              </template>
+            </div>
             <div
               v-if="clientCurrentLabel(item.name)"
               class="text-caption text-medium-emphasis"
@@ -518,6 +510,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { HumanReadable } from '@/plugins/utils'
 import { clientExitNodeValue, parseClientExit, type ExitPoolNode } from '@/plugins/exitSelection'
 import {
+  healthDetailDisplay,
   healthDisplay,
   mergeClientExitHealth,
   type NodeHealth,
@@ -713,6 +706,11 @@ const clientExitHealth = (name: string): NodeHealth | null => {
     clientExitErrors.value[name],
     kind === 'vpngate-node' ? exitNodeHealth.value[value] : undefined,
   )
+}
+
+const clientExitHealthDetail = (name: string) => {
+  const detail = healthDetailDisplay(clientExitHealth(name))
+  return detail && (detail.tone === 'muted' || detail.text) ? detail : null
 }
 
 // No usable exit left for this client: the backend says so on the

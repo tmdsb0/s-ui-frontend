@@ -7,6 +7,15 @@
 // object, and per node test a `category`. Older backends send neither —
 // everything here degrades to 'unknown' / an inference from ok+error
 // instead of claiming the node works.
+//
+// Batch probing is debounced on the backend: a node that was ready stays
+// ready through one failed retest, carrying the failure as a pending-
+// confirmation hint (`error` / failure `category` / `stale`, or an
+// explicit pending flag) until a sequential retry settles it. The
+// display helpers therefore never downgrade a ready node for a hint, and
+// never show a failure for a node that is still connecting or waiting
+// for its retry. Error text is shown short: known long English errors
+// map to the concise category label, anything else is truncated.
 
 export type HealthState = 'connecting' | 'ready' | 'failed' | 'unknown'
 
@@ -21,11 +30,19 @@ export interface NodeHealthRaw {
   // Unix seconds or a date string, depending on the endpoint.
   last_check?: string | number | null
   error?: string
-  // Failure classification ('timeout' | 'auth_failed' | 'unreachable' |
-  // 'error'), when the backend classifies the last probe.
+  // Failure classification ('ok' | 'timeout' | 'auth_failed' |
+  // 'unreachable' | 'error'), when the backend classifies the last probe.
+  // On a ready node this is the pending-confirmation hint, not the state.
   category?: string
-  // The last check is old enough that the state may no longer hold.
-  stale?: boolean
+  // The last check is old enough that the state may no longer hold; on a
+  // ready node it can also carry the pending-confirmation hint.
+  stale?: boolean | string
+  // Explicit pending-confirmation flag, when the backend sends one
+  // instead of (or besides) the error/stale hint.
+  pending_confirm?: boolean | string
+  pending_confirmation?: boolean | string
+  needs_confirm?: boolean | string
+  unconfirmed?: boolean | string
 }
 
 export interface NodeHealth {
@@ -36,6 +53,7 @@ export interface NodeHealth {
   error: string
   category: string
   stale: boolean
+  pendingConfirm: boolean
 }
 
 const UNKNOWN_HEALTH: NodeHealth = {
@@ -46,13 +64,33 @@ const UNKNOWN_HEALTH: NodeHealth = {
   error: '',
   category: '',
   stale: false,
+  pendingConfirm: false,
+}
+
+function toFlag(value: boolean | string | undefined | null): boolean {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase()
+    return v === 'true' || v === '1'
+  }
+  return false
 }
 
 export function normalizeHealthState(state: string | undefined | null): HealthState {
   switch ((state ?? '').trim().toLowerCase()) {
+    // Probing / queued-for-retry nodes are still connecting as far as
+    // the operator is concerned — they must not read as failed before
+    // the retry settles them.
     case 'connecting':
     case 'pending':
     case 'starting':
+    case 'probing':
+    case 'testing':
+    case 'checking':
+    case 'retrying':
+    case 'rechecking':
+    case 'pending_confirm':
+    case 'confirming':
       return 'connecting'
     case 'ready':
     case 'ok':
@@ -79,8 +117,16 @@ export function normalizeHealth(raw: NodeHealthRaw | undefined | null): NodeHeal
     lastCheck: lastCheck === 0 || lastCheck === '' ? null : (lastCheck ?? null),
     error: raw.error ?? '',
     category: (raw.category ?? '').trim().toLowerCase(),
-    stale: raw.stale === true,
+    stale: toFlag(raw.stale),
+    pendingConfirm: toFlag(raw.pending_confirm ?? raw.pending_confirmation
+      ?? raw.needs_confirm ?? raw.unconfirmed),
   }
+}
+
+function asHealth(health: NodeHealthRaw | NodeHealth | undefined | null): NodeHealth {
+  return health && 'exitIp' in health
+    ? health as NodeHealth
+    : normalizeHealth(health as NodeHealthRaw | undefined)
 }
 
 // Health for one client's exit, merging the sources getClientExits may
@@ -103,27 +149,175 @@ export function mergeClientExitHealth(
   return normalizeHealth(poolNode)
 }
 
+// --- Failure categories and short error text ------------------------------
+
+export type TestCategory = 'ok' | 'timeout' | 'auth_failed' | 'unreachable' | 'error'
+
+const CATEGORY_LABEL_KEYS: Record<TestCategory, string> = {
+  ok: 'freeNode.testCategoryOk',
+  timeout: 'freeNode.testCategoryTimeout',
+  auth_failed: 'freeNode.testCategoryAuthFailed',
+  unreachable: 'freeNode.testCategoryUnreachable',
+  error: 'freeNode.testCategoryError',
+}
+
+const CATEGORY_COLORS: Record<TestCategory, string> = {
+  ok: 'success',
+  timeout: 'warning',
+  auth_failed: 'error',
+  unreachable: 'error',
+  error: 'error',
+}
+
+function knownCategory(category: string): TestCategory | null {
+  switch (category.trim().toLowerCase()) {
+    case 'ok':
+    case 'timeout':
+    case 'auth_failed':
+    case 'unreachable':
+    case 'error':
+      return category.trim().toLowerCase() as TestCategory
+    default:
+      return null
+  }
+}
+
+// Classify an error message when no category was sent. Timeout is checked
+// first so "handshake timeout" / "still connecting" read as a handshake
+// that ran out of time, not as an authentication rejection. The backend's
+// own short Chinese messages classify too, so they can be re-labelled in
+// the UI language instead of shown verbatim.
+function inferCategory(error: string): TestCategory {
+  const text = error.toLowerCase()
+  if (/still connecting|not ready|timed? ?out|deadline|超时/.test(text)) return 'timeout'
+  if (/auth|认证|鉴权|credentials|certificate|tls handshake|handshake (failed|error)|permission denied/.test(text)) return 'auth_failed'
+  if (/unreachable|no route|connection refused|network is|无响应|不可达|连接被拒/.test(text)) return 'unreachable'
+  return 'error'
+}
+
+export interface ShortErrorDisplay {
+  // Set when the error is a known failure (long English, or the backend's
+  // short Chinese): show this concise label instead of the raw text.
+  labelKey: string | null
+  // Unmapped error text, already truncated so it cannot flood the row.
+  // '' when labelKey carries the whole message (or there is no error).
+  text: string
+}
+
+const SHORT_ERROR_MAX = 32
+
+export function shortErrorDisplay(error: string | undefined | null): ShortErrorDisplay {
+  const trimmed = (error ?? '').trim()
+  if (!trimmed) return { labelKey: null, text: '' }
+  const category = inferCategory(trimmed)
+  // 'error' is also the fallback for anything unrecognised, so only treat
+  // it as known when the message actually says so; other categories are
+  // always a positive match.
+  if (category !== 'error' || /探测(异常|失败)|probe (error|failed)/i.test(trimmed)) {
+    return { labelKey: CATEGORY_LABEL_KEYS[category], text: '' }
+  }
+  return {
+    labelKey: null,
+    text: trimmed.length > SHORT_ERROR_MAX ? `${trimmed.slice(0, SHORT_ERROR_MAX)}…` : trimmed,
+  }
+}
+
+// The category a health record's failure belongs to, or null when it
+// carries no failure at all. The backend's category wins; without one the
+// error text is classified. A ready node's category/error is its
+// pending-confirmation hint, so this is also how that hint is detected.
+function healthFailureCategory(health: NodeHealth): TestCategory | null {
+  const category = knownCategory(health.category)
+  if (category && category !== 'ok') return category
+  if (health.error.trim()) return inferCategory(health.error)
+  return null
+}
+
+// True while a ready node carries a failed retest that a retry has not
+// settled yet. The node stays usable; this only drives the muted hint.
+export function healthPendingConfirm(
+  health: NodeHealthRaw | NodeHealth | undefined | null,
+): boolean {
+  const normalized = asHealth(health)
+  return normalized.state === 'ready'
+    && (normalized.pendingConfirm || healthFailureCategory(normalized) != null)
+}
+
 export interface HealthDisplay {
   state: HealthState
   // Vuetify colour name for the chip.
   color: string
   labelKey: string
   spinning: boolean
+  // Ready but carrying a pending-confirmation hint: still green/usable.
+  pendingConfirm: boolean
 }
 
 export function healthDisplay(health: NodeHealthRaw | NodeHealth | undefined | null): HealthDisplay {
-  const state = health && 'state' in health && 'exitIp' in health
-    ? (health as NodeHealth).state
-    : normalizeHealth(health as NodeHealthRaw | undefined).state
+  const normalized = asHealth(health)
+  const { state } = normalized
   switch (state) {
     case 'connecting':
-      return { state, color: 'warning', labelKey: 'freeNode.healthConnecting', spinning: true }
+      return { state, color: 'warning', labelKey: 'freeNode.healthConnecting', spinning: true, pendingConfirm: false }
     case 'ready':
-      return { state, color: 'success', labelKey: 'freeNode.healthReady', spinning: false }
-    case 'failed':
-      return { state, color: 'error', labelKey: 'freeNode.healthFailed', spinning: false }
+      // A pending-confirmation hint never downgrades a ready node.
+      return {
+        state,
+        color: 'success',
+        labelKey: 'freeNode.healthReady',
+        spinning: false,
+        pendingConfirm: healthPendingConfirm(normalized),
+      }
+    case 'failed': {
+      // Name the failure concisely （握手超时 / 认证被拒 / 无响应 /
+      // 探测异常） when it is classified; plain 失败 only when the
+      // backend gave no reason at all.
+      const category = healthFailureCategory(normalized)
+      return category
+        ? { state, color: CATEGORY_COLORS[category], labelKey: CATEGORY_LABEL_KEYS[category], spinning: false, pendingConfirm: false }
+        : { state, color: 'error', labelKey: 'freeNode.healthFailed', spinning: false, pendingConfirm: false }
+    }
     default:
-      return { state: 'unknown', color: 'grey', labelKey: 'freeNode.healthUnknown', spinning: false }
+      return { state: 'unknown', color: 'grey', labelKey: 'freeNode.healthUnknown', spinning: false, pendingConfirm: false }
+  }
+}
+
+export interface HealthDetailDisplay {
+  labelKey: string
+  // Short unmapped error text to append after the label, '' when the
+  // label already says it all.
+  text: string
+  tone: 'error' | 'warning' | 'muted'
+  pendingConfirm: boolean
+}
+
+// The secondary line under a node's status chip, or null when there is
+// nothing to add. Ready nodes only ever get the muted pending/stale hint;
+// connecting and untested nodes get no failure line at all, even when a
+// previous error is still attached while they wait for their retry.
+export function healthDetailDisplay(
+  health: NodeHealthRaw | NodeHealth | undefined | null,
+): HealthDetailDisplay | null {
+  const normalized = asHealth(health)
+  if (normalized.state === 'ready') {
+    if (healthPendingConfirm(normalized)) {
+      return { labelKey: 'freeNode.healthPendingConfirm', text: '', tone: 'muted', pendingConfirm: true }
+    }
+    if (normalized.stale) {
+      return { labelKey: 'freeNode.healthStale', text: '', tone: 'muted', pendingConfirm: false }
+    }
+    return null
+  }
+  if (normalized.state !== 'failed') return null
+  const category = healthFailureCategory(normalized)
+  if (!category) return null
+  return {
+    labelKey: CATEGORY_LABEL_KEYS[category],
+    // The category label is already the chip text; only an unmapped short
+    // reason adds information next to it.
+    text: shortErrorDisplay(normalized.error).text,
+    tone: category === 'timeout' ? 'warning' : 'error',
+    pendingConfirm: false,
   }
 }
 
@@ -132,8 +326,6 @@ export function anyConnecting(nodes: { health?: NodeHealthRaw | null }[] | undef
 }
 
 // --- Node test results ---------------------------------------------------
-
-export type TestCategory = 'ok' | 'timeout' | 'auth_failed' | 'unreachable' | 'error'
 
 export interface NodeTestRaw {
   ok?: boolean
@@ -149,24 +341,10 @@ export interface NodeTestRaw {
 // "endpoint is not ready yet" reads as a wait/timeout rather than a hard
 // failure the moment it is clicked.
 export function normalizeTestCategory(raw: NodeTestRaw | undefined | null): TestCategory {
-  switch ((raw?.category ?? '').trim().toLowerCase()) {
-    case 'ok':
-      return 'ok'
-    case 'timeout':
-      return 'timeout'
-    case 'auth_failed':
-      return 'auth_failed'
-    case 'unreachable':
-      return 'unreachable'
-    case 'error':
-      return 'error'
-  }
+  const category = knownCategory(raw?.category ?? '')
+  if (category) return category
   if (raw?.ok) return 'ok'
-  const error = (raw?.error ?? '').toLowerCase()
-  if (/not ready|timeout|timed out|deadline/.test(error)) return 'timeout'
-  if (/auth|handshake|tls|certificate|credentials/.test(error)) return 'auth_failed'
-  if (/unreachable|no route|connection refused|network is/.test(error)) return 'unreachable'
-  return 'error'
+  return inferCategory(raw?.error ?? '')
 }
 
 export interface TestCategoryDisplay {
@@ -177,23 +355,13 @@ export interface TestCategoryDisplay {
 
 export function testCategoryDisplay(raw: NodeTestRaw | undefined | null): TestCategoryDisplay {
   const category = normalizeTestCategory(raw)
-  switch (category) {
-    case 'ok':
-      return { category, color: 'success', labelKey: 'freeNode.testCategoryOk' }
-    case 'timeout':
-      return { category, color: 'warning', labelKey: 'freeNode.testCategoryTimeout' }
-    case 'auth_failed':
-      return { category, color: 'error', labelKey: 'freeNode.testCategoryAuthFailed' }
-    case 'unreachable':
-      return { category, color: 'error', labelKey: 'freeNode.testCategoryUnreachable' }
-    default:
-      return { category, color: 'error', labelKey: 'freeNode.testCategoryError' }
-  }
+  return { category, color: CATEGORY_COLORS[category], labelKey: CATEGORY_LABEL_KEYS[category] }
 }
 
 // What to tell the operator right after an exit was set: only a ready node
 // is usable now. Connecting (or not yet checked) is "set, still
-// connecting"; failed names the failure instead of pretending success.
+// connecting"; failed names the failure instead of pretending success. A
+// ready node with a pending-confirmation hint is still ready.
 export type SetExitNotice = 'ready' | 'connecting' | 'failed'
 
 export function setExitNotice(health: NodeHealthRaw | NodeHealth | undefined | null): SetExitNotice {

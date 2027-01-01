@@ -196,7 +196,7 @@
           <span v-if="freeTest.delay_ms != null"> · {{ $t('freeNode.delay') }}: {{ freeTest.delay_ms }} ms</span>
         </template>
         <template v-else>
-          {{ $t('freeNode.testFailed') }}<span v-if="freeTest.error">: {{ freeTest.error }}</span>
+          {{ testFailureText(freeTest.error) }}
         </template>
         <div
           v-if="freeTest.tested_at"
@@ -460,6 +460,12 @@
             · {{ normalizeHealth(currentExitNode.health).exitIp }}
           </template>
         </v-chip>
+        <span
+          v-if="currentExitNode && healthDetailDisplay(currentExitNode.health)?.pendingConfirm"
+          class="text-caption text-medium-emphasis"
+        >
+          {{ $t('freeNode.healthPendingConfirm') }}
+        </span>
       </div>
       <div class="text-caption text-medium-emphasis mt-1 mb-3">
         {{ selectionModeUi === 'manual' ? $t('freeNode.selectionManualHint') : $t('freeNode.selectionAutoHint') }}
@@ -670,7 +676,7 @@
       >
         <div class="d-flex flex-wrap align-center ga-3 text-body-2">
           <span v-if="probe.running">
-            {{ $t('freeNode.probeRunning', { done: probe.done, total: probe.total }) }}
+            {{ $t(probeProgressValue.labelKey, { done: probeProgressValue.done, total: probeProgressValue.total }) }}
           </span>
           <span v-else-if="probe.finishedAt">
             {{ $t('freeNode.probeLastFinished') }}: {{ formatTime(probe.finishedAt) }}
@@ -688,7 +694,7 @@
         <v-progress-linear
           v-if="probe.running"
           :model-value="probePercentValue"
-          :indeterminate="probe.total <= 0"
+          :indeterminate="probeProgressValue.total <= 0"
           color="primary"
           height="8"
           rounded
@@ -755,7 +761,7 @@
       </v-alert>
       <v-alert
         v-if="poolTest"
-        :type="poolTest.ok ? 'success' : 'error'"
+        :type="poolTest.ok ? 'success' : testCategoryDisplay(poolTest).color === 'warning' ? 'warning' : 'error'"
         variant="tonal"
         density="compact"
         class="mt-3"
@@ -765,7 +771,7 @@
           <span v-if="(poolTest.latency_ms ?? poolTest.delay_ms) != null"> · {{ $t('freeNode.delay') }}: {{ poolTest.latency_ms ?? poolTest.delay_ms }} ms</span>
         </template>
         <template v-else>
-          {{ $t(testCategoryDisplay(poolTest).labelKey) }}<span v-if="poolTest.error">: {{ poolTest.error }}</span>
+          {{ $t(testCategoryDisplay(poolTest).labelKey) }}{{ errorSuffix(poolTest.error) }}
         </template>
         <div
           v-if="poolTest.tested_at"
@@ -911,31 +917,7 @@
               </div>
             </td>
             <td>
-              <v-tooltip
-                v-if="normalizeHealth(node.health).error"
-                location="top"
-                :text="normalizeHealth(node.health).error"
-              >
-                <template #activator="{ props }">
-                  <v-chip
-                    v-bind="props"
-                    size="small"
-                    :variant="isUsedExit(node) ? 'flat' : 'tonal'"
-                    :color="healthDisplay(node.health).color"
-                  >
-                    <v-progress-circular
-                      v-if="healthDisplay(node.health).spinning"
-                      indeterminate
-                      size="12"
-                      width="2"
-                      class="mr-1"
-                    />
-                    {{ $t(healthDisplay(node.health).labelKey) }}
-                  </v-chip>
-                </template>
-              </v-tooltip>
               <v-chip
-                v-else
                 size="small"
                 :variant="isUsedExit(node) ? 'flat' : 'tonal'"
                 :color="healthDisplay(node.health).color"
@@ -950,7 +932,7 @@
                 {{ $t(healthDisplay(node.health).labelKey) }}
               </v-chip>
               <v-chip
-                v-if="normalizeHealth(node.health).stale"
+                v-if="normalizeHealth(node.health).stale && normalizeHealth(node.health).state !== 'ready'"
                 size="small"
                 variant="tonal"
                 color="warning"
@@ -967,11 +949,19 @@
                 </template>
               </div>
               <div
-                v-if="normalizeHealth(node.health).state === 'failed'"
-                class="text-caption text-error"
+                v-if="healthDetailDisplay(node.health) && (healthDetailDisplay(node.health)?.tone === 'muted' || healthDetailDisplay(node.health)?.text)"
+                class="text-caption"
+                :class="{
+                  'text-medium-emphasis': healthDetailDisplay(node.health)?.tone === 'muted',
+                  'text-warning': healthDetailDisplay(node.health)?.tone === 'warning',
+                  'text-error': healthDetailDisplay(node.health)?.tone === 'error',
+                }"
               >
-                {{ $t(testCategoryDisplay(normalizeHealth(node.health)).labelKey) }}<template v-if="normalizeHealth(node.health).error">
-                  : {{ normalizeHealth(node.health).error }}
+                <template v-if="healthDetailDisplay(node.health)?.tone === 'muted'">
+                  {{ $t(healthDetailDisplay(node.health)?.labelKey ?? '') }}
+                </template>
+                <template v-else>
+                  {{ healthDetailDisplay(node.health)?.text }}
                 </template>
               </div>
               <div
@@ -1008,7 +998,7 @@
               <v-tooltip
                 v-else-if="nodeTests[node.tag]"
                 location="top"
-                :text="nodeTests[node.tag].error || $t(testCategoryDisplay(nodeTests[node.tag]).labelKey)"
+                :text="nodeTestTooltip(nodeTests[node.tag])"
               >
                 <template #activator="{ props }">
                   <span
@@ -1067,17 +1057,21 @@ import HttpUtils from '@/plugins/httputil'
 import { clientExitNodeValue, filterPoolNodes, parseClientExit } from '@/plugins/exitSelection'
 import {
   anyConnecting,
+  healthDetailDisplay,
   healthDisplay,
   normalizeHealth,
   setExitNotice,
+  shortErrorDisplay,
   testCategoryDisplay,
   type NodeHealthRaw,
+  type NodeTestRaw,
 } from '@/plugins/exitHealth'
 import {
   countByHealth,
   extractProbe,
   filterByHealth,
   probePercent,
+  probeProgress,
   sortByHealth,
   IDLE_PROBE,
   type HealthFilter,
@@ -1345,6 +1339,21 @@ const healthSortItems = computed((): { title: string, value: HealthSort }[] => [
   { title: i18n.global.t('freeNode.sortLastCheck'), value: 'lastCheck' },
 ])
 const probePercentValue = computed((): number => probePercent(probe.value))
+const probeProgressValue = computed(() => probeProgress(probe.value))
+// Error text is shown short: a known failure is already named by its
+// category label, so only an unmapped short reason is appended; the raw
+// long English error never reaches the page.
+const errorSuffix = (error?: string): string => {
+  const text = shortErrorDisplay(error).text
+  return text ? `: ${text}` : ''
+}
+const testFailureText = (error?: string): string => {
+  const short = shortErrorDisplay(error)
+  const label = short.labelKey ? i18n.global.t(short.labelKey) : i18n.global.t('freeNode.testFailed')
+  return short.text ? `${label}: ${short.text}` : label
+}
+const nodeTestTooltip = (test: NodeTestRaw): string =>
+  shortErrorDisplay(test.error).text || i18n.global.t(testCategoryDisplay(test).labelKey)
 const nodeKey = (node: VpnGateNode): string => String(node.id ?? `${node.hostname}|${node.ip}`)
 const keptOutsideRows = computed((): VpnGateNode[] => filteredPool.value.keptOutside)
 const poolTotal = computed((): number => Math.max(pool.value?.total ?? 0, allPoolRows.value.length))

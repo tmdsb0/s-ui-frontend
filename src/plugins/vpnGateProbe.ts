@@ -4,7 +4,10 @@
 // The backend probes every node in the selected countries in the
 // background (api/startVpnGateProbe), reports progress through
 // api/getVpnGateProbe and as a `probe` summary inside getVpnGatePool,
-// and can be stopped with api/cancelVpnGateProbe. It also re-probes on
+// and can be stopped with api/cancelVpnGateProbe. A run has two phases:
+// the batch itself (`phase: 'probing'`), then a sequential retry of the
+// nodes that failed (`phase: 'retrying'`, with its own retry counters
+// when the backend sends them). It also re-probes on
 // a timer (probe_interval_minutes, 0 = off) and, with auto_failover on,
 // moves a client whose exit node died to another usable node in the
 // same country. Older backends send none of this: every parser here
@@ -19,6 +22,24 @@ export interface VpnGateProbeRaw {
   running?: boolean | string
   total?: number | string
   done?: number | string
+  // 'probing' for the batch, 'retrying' while failed nodes are retested
+  // one by one. Absent on older backends (single-phase progress).
+  phase?: string
+  stage?: string
+  // Retry-phase counters, under whichever name the backend chose; a
+  // nested retry/recheck object is accepted too.
+  retry_done?: number | string
+  retry_total?: number | string
+  retrying_done?: number | string
+  retrying_total?: number | string
+  retries_done?: number | string
+  retries_total?: number | string
+  recheck_done?: number | string
+  recheck_total?: number | string
+  second_done?: number | string
+  second_total?: number | string
+  retry?: { done?: number | string, total?: number | string } | null
+  recheck?: { done?: number | string, total?: number | string } | null
   started_at?: string | number | null
   finished_at?: string | number | null
   interval_minutes?: number | string
@@ -27,10 +48,17 @@ export interface VpnGateProbeRaw {
   truncated?: boolean | string
 }
 
+export type ProbePhase = 'probing' | 'retrying'
+
 export interface VpnGateProbe {
   running: boolean
   total: number
   done: number
+  phase: ProbePhase
+  // Retry-phase progress; 0/0 when the backend only reports the overall
+  // done/total (which then already counts the current phase).
+  retryDone: number
+  retryTotal: number
   startedAt: string | number | null
   finishedAt: string | number | null
   intervalMinutes: number
@@ -42,6 +70,9 @@ export const IDLE_PROBE: VpnGateProbe = {
   running: false,
   total: 0,
   done: 0,
+  phase: 'probing',
+  retryDone: 0,
+  retryTotal: 0,
   startedAt: null,
   finishedAt: null,
   intervalMinutes: 0,
@@ -72,14 +103,40 @@ function toTime(value: string | number | null | undefined): string | number | nu
   return value === 0 || value === '' || value == null ? null : value
 }
 
+function normalizePhase(raw: VpnGateProbeRaw): ProbePhase {
+  switch ((raw.phase ?? raw.stage ?? '').trim().toLowerCase()) {
+    case 'retrying':
+    case 'retry':
+    case 'rechecking':
+    case 'recheck':
+    case 'second':
+    case 'second_pass':
+      return 'retrying'
+    default:
+      // 'probing' and anything unrecognised (including no phase at all,
+      // from an older backend) is the batch phase.
+      return 'probing'
+  }
+}
+
 export function normalizeProbe(raw: VpnGateProbeRaw | undefined | null): VpnGateProbe {
   if (!raw || typeof raw !== 'object') return { ...IDLE_PROBE }
   const total = toCount(raw.total)
+  const retryObject = raw.retry && typeof raw.retry === 'object' ? raw.retry : raw.recheck
+  const retryTotal = toCount(raw.retry_total ?? raw.retrying_total ?? raw.retries_total
+    ?? raw.recheck_total ?? raw.second_total ?? retryObject?.total)
   return {
     running: toBool(raw.running, false),
     total,
     // Never report more done than there are nodes to probe.
     done: Math.min(toCount(raw.done), total > 0 ? total : toCount(raw.done)),
+    phase: normalizePhase(raw),
+    retryDone: Math.min(
+      toCount(raw.retry_done ?? raw.retrying_done ?? raw.retries_done
+        ?? raw.recheck_done ?? raw.second_done ?? retryObject?.done),
+      retryTotal > 0 ? retryTotal : Number.MAX_SAFE_INTEGER,
+    ),
+    retryTotal,
     startedAt: toTime(raw.started_at),
     finishedAt: toTime(raw.finished_at),
     intervalMinutes: toCount(raw.interval_minutes ?? raw.probe_interval_minutes),
@@ -96,15 +153,46 @@ export function extractProbe(obj: unknown): VpnGateProbe | null {
   if (record.probe && typeof record.probe === 'object') {
     return normalizeProbe(record.probe as VpnGateProbeRaw)
   }
-  if ('running' in record || 'total' in record || 'done' in record) {
+  if ('running' in record || 'total' in record || 'done' in record || 'phase' in record) {
     return normalizeProbe(record as VpnGateProbeRaw)
   }
   return null
 }
 
+export interface ProbeProgress {
+  phase: ProbePhase
+  labelKey: string
+  done: number
+  total: number
+}
+
+// What the progress line says: the batch phase counts every node, the
+// retry phase counts only the failed nodes being retested. Retry
+// counters win when the backend sends them; otherwise done/total already
+// counts the current phase (and an older backend without a phase simply
+// stays in the batch wording).
+export function probeProgress(probe: VpnGateProbe): ProbeProgress {
+  if (probe.phase === 'retrying') {
+    const hasRetryCounts = probe.retryTotal > 0
+    return {
+      phase: 'retrying',
+      labelKey: 'freeNode.probeRetrying',
+      done: hasRetryCounts ? probe.retryDone : probe.done,
+      total: hasRetryCounts ? probe.retryTotal : probe.total,
+    }
+  }
+  return {
+    phase: 'probing',
+    labelKey: 'freeNode.probeRunning',
+    done: probe.done,
+    total: probe.total,
+  }
+}
+
 export function probePercent(probe: VpnGateProbe): number {
-  if (probe.total <= 0) return probe.running ? 0 : 100
-  return Math.min(100, Math.round((probe.done / probe.total) * 100))
+  const { done, total } = probeProgress(probe)
+  if (total <= 0) return probe.running ? 0 : 100
+  return Math.min(100, Math.round((done / total) * 100))
 }
 
 // --- Pool table status filter and sort -----------------------------------
