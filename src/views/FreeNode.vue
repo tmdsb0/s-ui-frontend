@@ -467,7 +467,7 @@
           v-if="currentExitNode && nodeConnecting(currentExitNode.health)"
           class="text-caption text-warning"
         >
-          {{ $t(nodeConnecting(currentExitNode.health)?.hintLabelKey ?? '', { duration: nodeConnecting(currentExitNode.health)?.remainingText }) }}
+          {{ $t(nodeConnecting(currentExitNode.health)?.hintLabelKey ?? '', { duration: nodeConnecting(currentExitNode.health)?.remainingText }) }}{{ nodeConnecting(currentExitNode.health)?.failoverError ? `：${nodeConnecting(currentExitNode.health)?.failoverError}` : '' }}
         </span>
         <span
           v-if="currentExitNode && healthDetailDisplay(currentExitNode.health)?.pendingConfirm"
@@ -947,7 +947,7 @@
                 v-if="nodeConnecting(node.health)"
                 class="text-caption text-warning"
               >
-                {{ $t(nodeConnecting(node.health)?.hintLabelKey ?? '', { duration: nodeConnecting(node.health)?.remainingText }) }}
+                {{ $t(nodeConnecting(node.health)?.hintLabelKey ?? '', { duration: nodeConnecting(node.health)?.remainingText }) }}{{ nodeConnecting(node.health)?.failoverError ? `：${nodeConnecting(node.health)?.failoverError}` : '' }}
               </div>
               <v-chip
                 v-if="normalizeHealth(node.health).stale && normalizeHealth(node.health).state !== 'ready'"

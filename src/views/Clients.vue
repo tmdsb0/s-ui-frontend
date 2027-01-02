@@ -311,7 +311,7 @@
               v-if="clientConnecting(item.name)"
               class="text-caption text-warning"
             >
-              {{ $t(clientConnecting(item.name)?.hintLabelKey ?? '', { duration: clientConnecting(item.name)?.remainingText }) }}
+              {{ $t(clientConnecting(item.name)?.hintLabelKey ?? '', { duration: clientConnecting(item.name)?.remainingText }) }}{{ clientConnecting(item.name)?.failoverError ? `：${clientConnecting(item.name)?.failoverError}` : '' }}
             </div>
             <div
               v-if="clientNoAvailableReason(item.name)"

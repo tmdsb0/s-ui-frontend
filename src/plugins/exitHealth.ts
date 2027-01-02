@@ -57,6 +57,9 @@ export interface NodeHealthRaw {
   // Numeric strings are accepted too (form-style backends).
   connecting_since?: number | string | null
   failover_deadline?: number | string | null
+  // Why the last failover attempt did not move a dead pinned exit;
+  // the backend retries on a short cooldown.
+  failover_error?: string | null
 }
 
 export interface NodeHealth {
@@ -71,6 +74,7 @@ export interface NodeHealth {
   // Unix seconds, null when the backend did not report them.
   connectingSince: number | null
   failoverDeadline: number | null
+  failoverError: string
 }
 
 const UNKNOWN_HEALTH: NodeHealth = {
@@ -84,6 +88,7 @@ const UNKNOWN_HEALTH: NodeHealth = {
   pendingConfirm: false,
   connectingSince: null,
   failoverDeadline: null,
+  failoverError: '',
 }
 
 // Unix seconds from a number or numeric string; 0 / '' / garbage mean
@@ -150,6 +155,7 @@ export function normalizeHealth(raw: NodeHealthRaw | undefined | null): NodeHeal
       ?? raw.needs_confirm ?? raw.unconfirmed),
     connectingSince: toUnixSeconds(raw.connecting_since),
     failoverDeadline: toUnixSeconds(raw.failover_deadline),
+    failoverError: raw.failover_error ?? '',
   }
 }
 
@@ -178,6 +184,7 @@ export function mergeClientExitHealth(
     if (merged.connectingSince == null) merged.connectingSince = pool.connectingSince
     if (merged.failoverDeadline == null) merged.failoverDeadline = pool.failoverDeadline
     if (!merged.error) merged.error = pool.error
+    if (!merged.failoverError) merged.failoverError = pool.failoverError
     return merged
   }
   if (offline) {
@@ -410,6 +417,8 @@ export interface ConnectingDisplay {
   remainingSeconds: number | null
   remainingText: string
   overdue: boolean
+  // Backend reason the last switch attempt failed (retrying), '' if none.
+  failoverError: string
   // i18n key for the hint line, with {duration} = remainingText when
   // the countdown wording is used.
   hintLabelKey: string
@@ -441,6 +450,7 @@ export function connectingDisplay(
     remainingSeconds,
     remainingText: remainingSeconds == null ? '' : formatDurationSeconds(remainingSeconds, locale),
     overdue,
+    failoverError: normalized.failoverError,
     hintLabelKey: remainingRaw == null
       ? 'freeNode.healthConnectingFailoverHint'
       : overdue
